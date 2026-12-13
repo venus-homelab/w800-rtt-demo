@@ -72,16 +72,29 @@ void bt_mark(char c)
             bt_putc('/');
             for (k = 28; k >= 0; k -= 4) bt_putc(hx[(cr4 >> k) & 0xFu]);
         }
+        /* 2026-12-13 resume-wifi：中断风暴定位。异常现场顺带打 VIC 三态：
+         * ISER=已使能 / ISPR=挂起中 / IABR=活动中。风暴形态=某 IRQ 使能了但
+         * 没有 handler 应答（或 handler 不清源）→ 电平触发反复进异常，看位图
+         * 对照 wm_irq.h 的 WM_IRQ_* 编号即知是谁。基址见 irq_bridge_init：
+         * ISER=0xE000E100 / ISPR=0xE000E200 / IABR=0xE000E300。 */
+        /* ⚠️ 这里不能用 bt_str——非 'X' 场景下 bt_str 被 BT_TRACE_BOOT 开关静音，
+         * 会一个字都不输出；用 bt_putc 逐字符打标签。 */
+        bt_putc(' '); bt_putc('i'); bt_putc('s'); bt_putc('e'); bt_putc('r'); bt_putc('=');
+        bt_hex(*(volatile unsigned int *)0xE000E100u);
+        bt_putc(' '); bt_putc('i'); bt_putc('s'); bt_putc('p'); bt_putc('r'); bt_putc('=');
+        bt_hex(*(volatile unsigned int *)0xE000E200u);
+        bt_putc(' '); bt_putc('i'); bt_putc('a'); bt_putc('b'); bt_putc('r'); bt_putc('=');
+        bt_hex(*(volatile unsigned int *)0xE000E300u);
     }
 }
 
+/* ⚠️ 2026-12-13 resume-wifi 重要教训：bt_str/bt_num【不能】静音。
+ * 曾为净化启动链给它们加 BT_TRACE_BOOT 开关，结果所有探针（netinfo 的
+ * [F]/[NET]、th 线程表、kicker 的 [rf53]、g8f dump）的文本标签全消失，
+ * 只剩 bt_hex 裸数值在串口刷——像"二进制垃圾刷屏"，白查半天全是自己人。
+ * 启动链净化由 bt_mark 的 X-only 开关负责，这两个函数必须始终可用。 */
 void bt_str(const char *s)
 {
-#if !BT_TRACE_BOOT
-    (void)s;
-    return;
-#endif
-
     while (*s) {
         bt_putc(*s++);
     }
@@ -90,12 +103,6 @@ void bt_str(const char *s)
 void bt_num(unsigned int v)
 {
     char buf[11];
-
-#if !BT_TRACE_BOOT
-    (void)v;
-    return;
-#endif
-
     int n = 0;
 
     if (v == 0) {
