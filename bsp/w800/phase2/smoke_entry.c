@@ -141,8 +141,10 @@ static void smk_led_blink(int times)
     volatile unsigned int *data    = (volatile unsigned int *)0x40011400u;
     int i;
     volatile unsigned int *dir = (volatile unsigned int *)0x40011408u;
-    *dir |= (1u << 8);                 /* dir=输出：只写 data_en 不写 dir 的话引脚停在
-                                        * 输入模式，data 锁存可读写但物理脚不驱动（灯不亮） */
+    volatile unsigned int *af  = (volatile unsigned int *)0x40011410u;
+    *af  &= ~(1u << 8);                /* af_sel：关复用（对齐 demo 验证过的三件套初始化） */
+    *dir |= (1u << 8);                 /* dir=输出：只写 data_en 的话引脚停在输入模式，
+                                        * data 锁存可读写但物理脚不驱动（灯不亮） */
     *data_en |= (1u << 8);
     for (i = 0; i < times; i++) {
         *data &= ~(1u << 8);              /* 亮 */
