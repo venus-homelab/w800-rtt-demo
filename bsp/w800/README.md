@@ -150,7 +150,43 @@ OSAL 语义逐项对照官方，或 git bisect 退化提交——但 rtt-master 
 - sem 垫片 `[sewa]/[sewd]` 无限等待追踪（保留，macsw 事件循环每拍两条）
 - `th [name]` 线程表命令（ota shell，bt_* 裸通道）
 
-### 下一步选项（按 ROI 排序，待大哥定）
+### v15 关键突破：set_config -20003 的根因链（2026-12-13 深夜）
+
+反汇编 `libmacsw.a` 的 `wm_wifi_set_cfg` 确认：它第一件事就是 `wm_nvs_open`
+（把配置持久化到 NVS），NVS 一失败就直接返回该错误 → **-20003 = NVS 打开失败**。
+
+而 NVS 挂在分区表上，启动日志从 v1 第一天起就有：
+
+```
+[E] ptb: partition table md5 checksum error      ← 分区表 MD5 校验失败
+[E] nvs_pt: read pt nvs fail                     ← NVS 分区读不到
+[mac] ft invalid ... -> fallback                 ← ft 分区也读全零（同一根因）
+```
+
+分区表自己声明在 `0x0800E000`（`partition_table.bin` 里条目：bootloader@0x2000 /
+partition_table@0xE000 / app@0xF000(0x122000) / ft@0x70000…），而我们的 fls 是
+`bootloader.img + app.img + partition_table.img` 三段拼接、app 有 631KB——
+**分区表的实际落点从未被验证过**。
+
+**下一步（下一轮第一件事，5 分钟）**：设备健康时用 ota shell 的
+`dump e000` / `dump f000` 读回 XIP 内存：
+- `0x0800E000` 应出现 `9ff3f2a1`（分区表 magic）→ 表在，MD5 问题是另一回事
+- `0x0800F000` 应出现 `9fffffa0`（app 镜像头 magic）
+- 若表不在 0x0800E000 → `pack-fls.sh` 的拼接布局就是根因，需改为按各镜像头地址
+  写（或补 padding 让表落到 0x0800E000）
+
+### v14~v15 已根治/已定位的问题
+
+- **rt_hw_us_delay 是 weak 空桩**（kservice.c），ck804ef BSP 从 Nano 迁移时漏实现
+  → LED 里程碑闪全变快闪、SDK udelay 全失效。board.c 已补 CORET 忙等实现
+- **LED 不亮**：旧 main.c 只写 data_en，缺 af_sel(清复用)/dir(输出)两件套
+  （主分支 demo 的 led_gpio_init 三件套是验证过能点灯的）。已补齐
+- **conn 线程死等**：15s 循环里的 state 查询 + nm_start 挂住不返回（v13/v14 实证）
+  → v15 起跳过 nm_start，nm_start 一回来就直接 E 计划
+- **X 风暴**：tick ISR 每毫秒重屏蔽无用中断（I2C/ADC/GPIO/I2S/TOUCH/PWM），
+  v14/v15 未再出现 X 风暴与内存腐化（待多轮确认）
+
+### 下一轮选项
 
 1. **`wifi <ssid> <pwd>` 真连**：装配链已通，连接路径（conn 线程→
    nm_start→E 计划 fallback）还没实测。credential 请在自己串口终端里敲，
