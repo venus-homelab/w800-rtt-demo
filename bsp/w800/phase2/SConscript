@@ -1,0 +1,69 @@
+# phase2：WiFi/lwIP/SDK 胶水层编译（仅 resume-wifi 分支启用）
+#
+# 这些文件进 scons 主构建，最终链接时由 SConstruct 追加 SDK 静态库
+# （wifi_sdk.link_libs_args()）。路径解析见 wifi_sdk.py。
+#
+# 文件清单复刻当年 neptune-temp-node/rtt-full/tools/build-f-plan.sh 的融合链接：
+#   wm_osal_rtt.c   —— OSAL/pthread/WDT/心跳垫片（wdt_setup_30s、g_hb_* 在这）
+#   sdk_shim.c      —— mdelay/udelay + newlib 堆 → wm_heap 替身
+#   sys_arch_rtt.c  —— lwIP 的 RT-Thread sys_arch 层
+#   rtt_pthread.c   —— pthread → RT-Thread 垫片（paho-mqtt 用）
+#   smoke_entry.c   —— Phase2 装配 + scan/netinfo/mqtt 探针入口
+#   wm_heap_patch.c —— 覆写 SDK heap 分配（取证/修复版）
+#   wm_drv_ops_hash_fix.c —— 覆写 SDK sha1_start（修复未初始化栈 ctx）
+#   wm_dt_hw.c      —— 设备表生成的板级硬件描述（来自 SDK 构建产物，源在 SDK）
+import os
+from building import *
+
+Import('rtconfig')
+
+cwd = GetCurrentDir()
+bsp_dir = os.path.abspath(os.path.join(cwd, '..'))
+rtt_root = os.environ.get('RTT_ROOT') or os.path.abspath(
+    os.path.join(bsp_dir, '..', '..', 'vendor', 'rt-thread'))
+
+sys.path = sys.path + [bsp_dir]
+import wifi_sdk
+
+INCS = wifi_sdk.include_paths(bsp_dir, rtt_root)
+
+# ⚠️ SDK 的 csi_core 目录必须放在【最前面】编译：
+# PrepareBuilding 会把 vendor/rt-thread/libcpu/c-sky/common 加进全局 CPPPATH，
+# 那里面有 RT-Thread 自带的 csi_gcc.h / csi_core.h / csi_instr.h……SDK 的
+# core_804.h 用 <csi_gcc.h> 取 __STATIC_INLINE 等宏，被自带头抢先 →
+# "expected '=' ... before 'void'" 一片红。
+# LOCAL_CPPPATH 只能追加在全局 CPPPATH 之后（building.py 的 _local_group_objects
+# 是 Env['CPPPATH'] + LOCAL_CPPPATH），抢不过；而 LOCAL_CFLAGS 拼在 CFLAGS 里、
+# 位于所有 -I 之前，所以从这里插队。
+CSI_CORE_DIR = os.path.join(wifi_sdk.sdk_root(), 'components', 'xt804', 'include', 'csi_core')
+SHIM_CFLAGS = ' -I' + CSI_CORE_DIR
+
+src = Split('''
+wm_osal_rtt.c
+sys_arch_rtt.c
+rtt_pthread.c
+smoke_entry.c
+wm_heap_patch.c
+wm_drv_ops_hash_fix.c
+''')
+
+# wm_dt_hw.c 在 SDK 构建产物里（设备表生成），按路径加进来
+src += [wifi_sdk.dt_hw_c()]
+
+group = DefineGroup('Phase2', src, depend = [''],
+                    LOCAL_CPPPATH = INCS,
+                    LOCAL_CFLAGS = SHIM_CFLAGS)
+
+# sdk_shim.c 单独一组、强制 -O0：
+# gcc 6.3 在 -Os/-O2 下，mdelay/udelay 这种"整体尾调用"函数不产 .loc，导致
+# `.file 1 "sdk_shim.c"` 延迟到第 25 行才发出，而 csky GAS 早已隐含占用
+# file #1 → "Error: file number 1 already allocated"（-O0 时 .file 1 在
+# 文件头附近，无冲突）。本文件只是 mdelay/udelay/malloc 替身，无性能敏感路径。
+group_shim = DefineGroup('Phase2Shim', ['sdk_shim.c'], depend = [''],
+                         LOCAL_CPPPATH = INCS,
+                         LOCAL_CFLAGS = ' -O0' + SHIM_CFLAGS)
+
+# 合成一个列表再 Return 名字：bsp/w800/SConscript 那边是 objs = objs + SConscript(...)，
+# 一次 Return 多个名字会拿到 tuple，list + tuple 直接 TypeError
+objs = group + group_shim
+Return('objs')

@@ -1,26 +1,34 @@
 /*
- * 【历史备份·未完成·不参与编译】
+ * W800 RT-Thread —— WiFi/OTA 线入口（resume-wifi 分支）
  *
- * 本文件 = W800 BSP 从 rtt-master 迁出时的 applications/main.c，即
- * "RT-Thread full @ W800 Phase 1：led + ota 线程活性探针（bt_mark 打点版）"。
- * 迁出时它一直没跑通：
- *   - 链接缺 wdt_setup_30s / smoke_entry / scan_probe / netinfo_probe /
- *     mqtt_probe / g_hb_ota 等符号（这些都在 phase2/ 胶水层里，而
- *     scons 构建不编 phase2，直接链接必 undefined reference 失败）
- *   - 串口命令通道是裸轮询 + bt_str 打点，未接入 finsh
+ * 来历：本文件即 BSP 从 rtt-master 迁出时的 applications/main.c 原版
+ *（Phase 1 led/ota 活性探针 + Phase2 smoke_entry 装配入口），WiFi 一直
+ * 没做完的那份。demo 分支（`git checkout -` 可回）把入口换成了
+ * applications/reference/demo.c（LED + msh，已跑通）；本分支把它换回来，
+ * 目标是把 phase2/ 的 WiFi/lwIP 装配链真正跑通。
  *
- * 现在能跑的入口在 ../demo.c（RT_USING_USER_MAIN 的 main()）。
- * 保留本文件只为留档：要恢复 ota/wifi 那条线时，从这里取骨架。
+ * 串口命令（裸 bt_str 轮询通道，115200）：
+ *   ver             打印版本
+ *   upd:<size>      串口自升级：xmodem-1k 收 ota 镜像写 app_ota 区并自搬重启
+ *   wifi scan       只装配不连，跑扫描探针
+ *   wifi info       网络信息探针（IP/MAC/中断分层诊断）
+ *   wifi mqtt       直连 broker 发 discovery + 温度
+ *   wifi <ssid> <pwd>   真连指定 AP
+ *   dump <hex>      裸读任意地址
  *
- * 注意：legacy/ 子目录没有 SConscript，applications/SConscript 只 Glob
- * 顶层 *.c，所以这个 main() 不会被编译（否则会和 demo.c 的 main() 冲突）。
+ * ⚠️ RX 归属：本文件的 ota 线程用 bt_getc_timeout 裸读 UART0，而 finsh
+ *    （tshell 线程）也开在同一個 uart0 上——两边都会从 RX FIFO 抢字节。
+ *    要做 WiFi 调试建议先 `scons --menuconfig` 关掉 RT_USING_FINSH，
+ *    或至少知道命令可能被 tshell 吃掉一半。
+ *
+ * 依赖（链接侧）：phase2/SConscript 提供 smoke_entry/scan_probe/
+ * netinfo_probe/mqtt_probe/wdt_setup_30s/g_hb_*，SDK 静态库由
+ * SConstruct 追加（wifi_sdk.py）。
  */
 /*
- * RT-Thread full @ W800 Phase 1：led + ota 线程活性探针（bt_mark 打点版）
+ * 原始批注（2026-12-09，Phase 1 排查记录，保留备查）：
  *
- * 2026-12-09 排查 PHASE1.md 未解问题：ota 线程死活 / RX 命令通道死。
- * 上一轮实验代码随 untracked BSP 丢失，本文件以 Nano 版（rtt-wm main.c）
- * 为蓝本重建 ota 线程：
+ * 排查 PHASE1.md 未解问题：ota 线程死活 / RX 命令通道死。
  *  - 读法 = bt_getc_timeout（判 count 后才读 RX window，规避上轮
  *    bt_getc_raw 空 FIFO 读 RX window 挂总线/异常的嫌疑）
  *  - 轮询间 rt_thread_mdelay(10) 让出 CPU（full 版有 led(20)/finsh(20)/

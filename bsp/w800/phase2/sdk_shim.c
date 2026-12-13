@@ -29,6 +29,7 @@ void udelay(unsigned int us)
  * =SDK 侧（含 libc 转发）统一 wm_heap，RTT 堆只归内核对象（rt_malloc 族）。
  * 2026-12-12 改：malloc/calloc/realloc/free/memalign → wm_heap。 */
 #include <stddef.h>
+#include <string.h>   /* calloc 的 memset（原缺声明，gcc 6.3 报 implicit declaration） */
 
 extern void *wm_heap_caps_alloc_tracing(unsigned int size, unsigned int caps,
                                         const char *file, int line);

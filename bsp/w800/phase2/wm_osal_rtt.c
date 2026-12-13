@@ -133,6 +133,10 @@ void wdt_setup_30s(void)
  * tick 里的 int_clr 慢 1ms+（硬件短窗口）→ 必须在 WDT 自己的 ISR 里即清
  * 即重装。WM_IRQ_WDG=31 → vector 槽 63（irq_bridge 范围内）→
  * g_sw_irq_vector[31]。 */
+/* 前向声明：wdt_irq_handler（136 行）要用，但定义在本文件后面（157 行）。
+ * 缺了它 gcc 6.3 先按隐式 int 声明、再遇 void 定义就报 conflicting types。 */
+void wdt_feed_full(void);
+
 static void wdt_irq_handler(int irq, void *arg)
 {
     (void)irq; (void)arg;

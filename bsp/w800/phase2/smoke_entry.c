@@ -15,6 +15,10 @@
  * 每步 rt_kprintf 打点，真机串口逐步定位卡点。
  */
 #include <rtthread.h>
+#include <stdlib.h>   /* srand（原缺声明） */
+
+/* 定义在 wm_osal_rtt.c（G-53 sem 释放者登记取证表），此处只是前向声明 */
+extern unsigned smk_sem_tab_relcnt(int i, void **rel_caller);
 
 /* ---- 手写 extern（已核对 SDK 头文件签名） ---- */
 extern void        wm_hal_irq_init(void);

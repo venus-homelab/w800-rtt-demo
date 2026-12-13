@@ -2,13 +2,31 @@ import os
 import sys
 import rtconfig
 
+BSP_DIR = os.path.abspath(os.getcwd())
+
 if os.getenv('RTT_ROOT'):
     RTT_ROOT = os.path.abspath(os.getenv('RTT_ROOT'))
 else:
-    RTT_ROOT = os.path.abspath(os.path.join(os.getcwd(), '..', '..', 'vendor', 'rt-thread'))
+    RTT_ROOT = os.path.abspath(os.path.join(BSP_DIR, '..', '..', 'vendor', 'rt-thread'))
 
 sys.path = sys.path + [os.path.join(RTT_ROOT, 'tools')]
 from building import *
+
+# WiFi 分支（resume-wifi）：phase2 胶水层 + SDK 静态库链接。
+# 官方 SDK / lwip_rtt 遗留库都不进 git，路径解析集中在 wifi_sdk.py。
+# SDK 缺失时明确报错退出（而不是链到一半才 undefined reference）。
+sys.path = sys.path + [BSP_DIR]
+try:
+    import wifi_sdk
+    PHASE2_LINK_LIBS = ' '.join(wifi_sdk.link_libs_args())
+except ImportError as e:
+    print('**ERROR**: wifi_sdk.py 导入失败（BSP 目录应在 sys.path）: %s' % e)
+    sys.exit(1)
+except Exception as e:
+    print('**ERROR**: 外部依赖（WM IoT SDK / liblwip_rtt.a）不可用，WiFi 分支无法链接：\n'
+          '         %s\n'
+          '         设置 WM_IOT_SDK / WM_SDK_EXAMPLE / WM_LWIP_RTT，或回到 main 分支编 demo。' % e)
+    sys.exit(1)
 
 TARGET = 'rtthread-w800.' + rtconfig.TARGET_EXT
 
@@ -21,8 +39,10 @@ env = Environment(tools = ['mingw'],
     LINK = rtconfig.LINK, LINKFLAGS = rtconfig.LFLAGS)
 env.PrependENVPath('PATH', rtconfig.EXEC_PATH)
 
-# add --start-group and --end-group for GNU GCC
-env['LINKCOM'] = '$LINK -o $TARGET $LINKFLAGS $__RPATH $SOURCES $_LIBDIRFLAGS -Wl,--start-group $_LIBFLAGS -Wl,--end-group'
+# objects 后面接 phase2/SDK 库：whole-archive 的四个 blob 大库 + start-group
+# 里的组件库 + lwip_rtt，顺序复刻当年 neptune build-f-plan.sh 的融合链接
+env['LINKCOM'] = ('$LINK -o $TARGET $LINKFLAGS $__RPATH $SOURCES $_LIBDIRFLAGS '
+                  '-Wl,--start-group $_LIBFLAGS ' + PHASE2_LINK_LIBS + ' -Wl,--end-group')
 
 Export('RTT_ROOT')
 Export('rtconfig')

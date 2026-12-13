@@ -1,17 +1,16 @@
 /*
- * demo.c —— W800 RT-Thread demo 的入口（RT_USING_USER_MAIN 的 main()）
+ * demo.c —— W800 demo 版入口（存放于 reference/ 子目录，不参与编译）
  *
- * 硬件：Neptune HH-SLNPT10x（WinnerMicro W800 / CK804EF）
- *   LED      : PB8，低电平点亮
- *   console  : UART0，115200 8N1（bootloader 已配好，libraries/drv_uart.c）
+ * 这是 main 分支上跑通的那个 demo：PB8 LED 500ms 闪烁 + 2s 心跳 +
+ * msh 命令（demo_ver / led_on / led_off / led_toggle），已真机验证。
  *
- * 功能：
- *   - led 线程：500ms 翻转 PB8
- *   - heartbeat 线程：每 2s 打印运行时间
- *   - msh 命令：demo_ver / led_on / led_off / led_toggle
+ * resume-wifi 分支把入口换回了 applications/main.c（WiFi/OTA 那份），
+ * 本文件只作参照保留：想在 WiFi 固件里加 LED 控制、或想回到干净 demo 时
+ * （`git checkout main -- bsp/w800/applications/demo.c`），从这里拷贝代码。
  *
- * 历史：迁出前的 applications/main.c 是没跑通的 Phase1 led/ota 探针版
- * （链接缺 phase2 符号），已备份到 legacy/main.c，不参与编译。
+ * 为什么放子目录：applications/SConscript 只 Glob 顶层 *.c，子目录里没有
+ * SConscript 的文件不会进编译——否则会和 main.c 的 main() 冲突。
+ * 顺便说明：本文件里的 msh 命令名/回调写法就是当时验证可用的形态。
  */
 #include <rtthread.h>
 #include <finsh.h>

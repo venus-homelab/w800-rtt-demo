@@ -16,3 +16,7 @@ project.cdkproj
 compile_commands.json
 
 # 说明：.config 与 rtconfig.h 是跟踪的（保证 clone 后无需 kconfiglib 即可编译）
+
+# 编译中间产物（--save-temps 等）
+*.i
+*.s
