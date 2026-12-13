@@ -299,17 +299,15 @@ static void conn_thread_entry(void *param)
         }
         smk_led_blink(3);
     }
-    if (0) {
-    int i;
-    (void)i;
+    if (0)
     {
-        /* E 计划：绕开 nm ctrl 路径直连 wifi 层（r25 骨架）
-         * 2026-12-13 修正：以前传的是 {char*, char*} 两个指针，而 SDK 的
-         * wm_wifi_config_t 是 union（sta:ssid[32]/password[64]/... 定长数组）
-         * ——结构完全不同，set_config 必然解析失败（实测 ret=-20003）。
-         * 现在直接引 SDK 头用真实类型，memcpy 进数组。 */
-        int r2;   /* set_config/connect 的真实声明已由 wm_wifi.h 提供，
-                    * 本地 extern 的签名与头冲突，删 */
+        /* E 计划：绕开 nm ctrl 路径直连 wifi 层（r25 骨架，v15~v18 实测能灌入
+         * 配置但 AP 无关联——nm 内部才包办 scan/associate，故 v19 起改用官方
+         * nm_start 路径；本块保留备查）
+         * 2026-12-13 修正：以前传 {char*,char*} 指针对充 wm_wifi_config_t
+         *（SDK 是 union+定长数组），set_config 必然 -20003；现引 wm_wifi.h
+         * 用真实类型 memcpy 进数组（v18 根因修复后实测 ret=0）。 */
+        int r2;
         smk_led_gpio_report("pre-E-plan");
         smk_led_blink(3);
         rt_kprintf("[conn] E 计划直连 wifi 层（nm_start 后立即，不等 15s）\n");
