@@ -88,6 +88,31 @@ msh 命令名 = `MSH_CMD_EXPORT` 的符号名，所以导出函数叫什么，sh
    `rt_scheduler_stack_check()` 的 "stack is close to end" 告警刷屏
    （每次切回 idle 报一次）。
 
+## WiFi 进展（resume-wifi 分支，2026-12-13 实测）
+
+已跑通的部分（串口 115200 可见）：
+
+- phase2 装配链 `smk 0→13` 全过：irq bridge（VIC slots 32-63）、clock、pmu/dma/gpio、
+  os_internal_init、flash、partition_table、ft_param、rf_check（`loleakage cal: in use`）、
+  nvs、dt_auto_init、event_init、nm_core_init、tcpip_thread、wm_nm
+- MAC 兜底生效：ft 区读出全 ff → `[mac] ft invalid -> fallback` → 填 02:42:57:38:30:30
+- `wifi info` 探针：`MAC+0x30=00000007`（hw_init 完成标志）、`MAC+0x44=10050030`（W800 芯片 ID）
+
+**当前卡点**：`wm_wifi_init()` 内在 MAC 替身返回之后不再推进——30s 无任何输出，
+只剩 kicker 探针的周期 hex（`0x20014f18 0x00000000`）。表现：
+
+- `nm state=0`（net manager 没动）、`[net] netif=0x00000000`（lwIP netif 未建）
+- 启动时报的三条错（疑点待查）：`ptb: partition table md5 checksum error`、
+  `nvs_pt: read pt nvs fail`、`ft: ft_0 not found`
+- 另注意 RX 归属：ota 线程裸轮询 + finsh（tshell）都在读 uart0，命令会被抢
+
+下一步取证方向（继承当年 neptune-temp-node/rtt-full/PHASE2.md 的埋针体系）：
+
+1. `wifi <ssid> <pwd>` 真连（credential 请在自己串口终端里敲，别过聊天/仓库）
+2. 在 `wm_wifi_init` 内加 bt_mark 分段打点，定位具体死等调用
+3. 查 nvs 读失败与 wpa sync sem 的因果（当年 D 计划诊断：sync sem 被防呆吞掉 →
+   `wm_wifi_init` 提前 return → netif 未建）
+
 ## 已知边界
 
 - RX 走 10ms 轮询（`libraries/drv_uart.c` 的 `uart0_rx` 线程 + `rt_hw_serial_isr`），
