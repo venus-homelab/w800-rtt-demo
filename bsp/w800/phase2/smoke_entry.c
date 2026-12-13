@@ -134,6 +134,23 @@ static void components_init_walk(void)
  * sleep"（f 0→1 的时刻=睡眠触发实锤，对照官方 PM 定时器 10s 假设），
  * 并打 d30 野句柄原始值（sa，bt_hex）看它到底是什么。 */
 static volatile int g53_kicker_n = 0;   /* 活跃 kicker 计数（单实例门闩） */
+/* 2026-12-13 resume-wifi：LED 里程碑。串口被堆取证/spam 灌满时 bt_putc 的
+ * guard 会丢字符（实测 E25 三行全丢），LED 是唯一不被淹没的信道。
+ * PB8 低电平亮；times=N 快闪 N 组（100ms/组）。 */
+static void smk_led_blink(int times)
+{
+    volatile unsigned int *data_en = (volatile unsigned int *)0x40011404u;
+    volatile unsigned int *data    = (volatile unsigned int *)0x40011400u;
+    int i;
+    *data_en |= (1u << 8);
+    for (i = 0; i < times; i++) {
+        *data &= ~(1u << 8);              /* 亮 */
+        rt_thread_mdelay(100);
+        *data |= (1u << 8);               /* 灭 */
+        rt_thread_mdelay(100);
+    }
+}
+
 static void g53_rf_kicker_entry(void *param)
 {
     extern void *smk_task_find_param(const char *name);
@@ -246,10 +263,16 @@ static void conn_thread_entry(void *param)
         extern int wm_wifi_set_config(int ifx, void *cfg);
         extern int wm_wifi_connect(void);
         int r2;
+        /* 2026-12-13：串口在以 ~7KB/s 被堆取证/spam 灌满，bt_putc 的 guard
+         * 在丢字符（实测 E25 三行打印全部丢失）。LED 是唯一不被淹没的信道：
+         * 到达 E 计划 = 快闪 3 下（PB8 低电平亮）。 */
+        smk_led_blink(3);
         rt_kprintf("[conn] 14.6 15s 到 → E 计划直连 wifi 层\n");
         r2 = wm_wifi_set_config(0, &cfg);
+        smk_led_blink(1);
         rt_kprintf("[conn]    E25 set_config ret=%d\n", r2);
         r2 = wm_wifi_connect();
+        smk_led_blink(2);
         rt_kprintf("[conn]    E25 wm_wifi_connect ret=%d\n", r2);
     }
     /* 连接窗口收尾（G-20 兜底已内联进 rf53 kicker；rev2 kicker 常驻不退出） */
