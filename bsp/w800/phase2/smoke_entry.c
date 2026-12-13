@@ -275,13 +275,17 @@ static void conn_thread_entry(void *param)
      * 每步 smk_led_blink 打 PB8 标记（CORET 忙等，不依赖定时器）：
      *   1 闪=conn 线程起动  2 闪=nm_start 返回  3 闪=进入 E 计划
      *   set_config 返回再 1 闪  connect 返回再 2 闪 */
-    smk_led_gpio_report("conn-start");
-    smk_led_blink(1);
-    smk_led_gpio_report("pre-nm_start");
-    int ret = wm_nm_start_wifi_station(&cfg);
-    smk_led_blink(2);
-    smk_led_gpio_report("post-nm_start");
-    rt_kprintf("[conn] nm start ret=%d\n", ret);
+    /* 2026-12-13 resume-wifi：nm_start 默认跳过。v13/v14 连续两轮实证它挂住
+     * 不返回（[ledgpio] pre-nm_start 打出后再无任何输出、E 计划永远被挡在
+     * 后面），而 r25 的原始构想就是绕开 nm 直连 wifi 层。先跑纯 E 计划；
+     * 若需要 nm 路径，把下面这个 if 改成 1。 */
+    if (0) {
+        int ret = wm_nm_start_wifi_station(&cfg);
+        smk_led_blink(2);
+        rt_kprintf("[conn] nm start ret=%d\n", ret);
+    } else {
+        rt_kprintf("[conn] skip nm_start（实测挂住不返回）→ 直接 E 计划\n");
+    }
     int i;
     (void)i;
     {
