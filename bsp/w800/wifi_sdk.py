@@ -110,6 +110,15 @@ def include_paths(bsp_dir, rtt_root):
         os.path.join(sdk, 'components', 'wm_wifi', 'include'),
         os.path.join(sdk, 'components', 'wm_soc', 'w80x', 'include'),
         os.path.join(sdk, 'components', 'wm_dt', 'include'),
+        # ⚠️ 2026-12-13 重大坑：SDK 模板 wm_dt_hw.h（components/wm_dt/config）与
+        # 各 example 构建生成的 wm_dt_hw.h **字段顺序不同**（模板版 rcc_device_name
+        # 在 +6，生成版在 +8——irq_cfg 与 rcc_name 前后互换）！libdriver.a 等库是
+        # 按生成版编译的，我们的设备表数据也是生成版布局；phase2 的源文件若落到
+        # 模板版就会错位 2 字节（症状：hash_init 的 dev->hw->rcc_device_name 读出
+        # 0x65af0000 垃圾 → MD5 校验失败 → NVS 打不开 → set_config -20003）。
+        # 所以 temp_node 生成目录必须排在模板目录【之前】。wm_dt_hw.c 自己目录里
+        # 就有生成版头（quoted include 优先同目录），不受此顺序影响。
+        os.path.join(example_build(), 'device_table'),
         os.path.join(sdk, 'components', 'wm_dt', 'config'),
         os.path.join(sdk, 'components', 'wm_hal', 'include'),
         os.path.join(sdk, 'components', 'wm_hal', 'src', 'w80x', 'wm_ll', 'include'),
