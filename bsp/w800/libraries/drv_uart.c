@@ -113,8 +113,18 @@ static void uart_rx_thread_entry(void *parameter)
 
 int rt_hw_uart_init(void)
 {
-    serial0.ops    = &uart_ops;
-    serial0.config = (struct serial_configure)RT_SERIAL_CONFIG_DEFAULT;
+    /* 逐字段赋值（不用 RT_SERIAL_CONFIG_DEFAULT 复合字面量：8 个成员里有位域，
+     * 老 gcc 报一串 "excess elements" 噪音，且看不出 bufsz 是否真的赋上） */
+    serial0.ops             = &uart_ops;
+    serial0.config.baud_rate  = BAUD_RATE_115200;
+    serial0.config.data_bits  = DATA_BITS_8;
+    serial0.config.stop_bits  = STOP_BITS_1;
+    serial0.config.parity     = PARITY_NONE;
+    serial0.config.bit_order  = BIT_ORDER_LSB;
+    serial0.config.invert     = NRZ_NORMAL;
+    serial0.config.bufsz       = RT_SERIAL_RB_BUFSZ;
+    serial0.config.flowcontrol = RT_SERIAL_FLOWCONTROL_NONE;
+    serial0.config.reserved    = 0;
 
     rt_hw_serial_register(&serial0, "uart0",
                           RT_DEVICE_FLAG_RDWR | RT_DEVICE_FLAG_STREAM,
