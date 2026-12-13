@@ -174,6 +174,18 @@ static int wm_w800_drv_hash_init(wm_device_t *device)
     }
 
     if ((drv_dev->clock_dev = wm_dt_get_device_by_name(dev->hw->rcc_device_name)) == NULL) {
+        /* 2026-12-13 resume-wifi 取证：dev/hw/rcc_name 实指打印。
+         * 正确值：hw=0x08087134(dt_hw_hash, map 实锤)、rcc_name→"rcc"字符串。
+         * 症状：rcc_device_name 读出空串（"not found device  in the dt table"）。 */
+        rt_kprintf("[hfix] hash_init: dev=%p hw=%p (want 0x08087134)\n"
+                   "        rcc_name=%p '%s' reg_base=%p(0x40000600)\n"
+                   "        name=%p '%s' ops=%p state=%d\n",
+                   (void *)dev, (void *)dev->hw,
+                   (void *)dev->hw->rcc_device_name,
+                   dev->hw->rcc_device_name ? dev->hw->rcc_device_name : "(null)",
+                   (void *)dev->hw->reg_base,
+                   (void *)dev->name, dev->name ? dev->name : "(null)",
+                   (void *)dev->ops, (int)dev->state);
         free(drv_dev);
         drv_dev = NULL;
         WM_DRV_HASH_TRACE_FAIL();
