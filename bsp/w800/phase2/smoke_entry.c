@@ -145,9 +145,12 @@ static void smk_led_blink(int times)
     *data_en |= (1u << 8);
     for (i = 0; i < times; i++) {
         *data &= ~(1u << 8);              /* 亮 */
-        rt_thread_mdelay(100);
+        /* 2026-12-13：忙等不用 mdelay——实测 nm_start 之后定时器系统死亡，
+         * mdelay 永不返回（LED 冻住不闪、命令通道失联的根因）。
+         * rt_hw_us_delay 走 CORET 忙等，不依赖调度器/定时器。 */
+        rt_hw_us_delay(120000);           /* 亮 120ms */
         *data |= (1u << 8);               /* 灭 */
-        rt_thread_mdelay(100);
+        rt_hw_us_delay(280000);           /* 灭 280ms：组间分隔，便于肉眼分组 */
     }
 }
 
@@ -243,31 +246,27 @@ static void conn_thread_entry(void *param)
             }
         }
     }
+    /* 2026-12-13 resume-wifi（深夜关键修正）：nm_start 返回后【立即】E 计划，
+     * 不再等 15s。实测：wm_nm_start_wifi_station 占用 nm 期间定时器系统死亡
+     * ——LED 冻住不闪、ota 命令通道失联（bt_getc 之后的 mdelay(10) 永不返回）、
+ * conn 线程自己的 mdelay(1000) 也永不返回。那 15 秒等待永远等不完，
+     * E 计划在 v5~v8 里一次都没跑到（AP 侧从无关联）。
+     * 每步 smk_led_blink 打 PB8 标记（CORET 忙等，不依赖定时器）：
+     *   1 闪=conn 线程起动  2 闪=nm_start 返回  3 闪=进入 E 计划
+     *   set_config 返回再 1 闪  connect 返回再 2 闪 */
+    smk_led_blink(1);
     int ret = wm_nm_start_wifi_station(&cfg);
+    smk_led_blink(2);
     rt_kprintf("[conn] nm start ret=%d\n", ret);
-    /* r25：E 计划复活——nm ctrl 深处理多形态死（r11~r24），绕开 nm 直连
-     * wifi 层重测。当年失败因"connect 无人处理"（driver ops 未注册），
-     * 如今 ops/事件链已大幅修复。触发条件改严：15s 后 state 仍 <2
-     *（含 CONNECTING 卡死形态 r24）即直连。 */
     int i;
-    /* 2026-12-13 resume-wifi：删掉循环里的 state 查询——无条件等 15s。
-     * 依据：r6/r7 铁证 + 今日实测。wm_nm_get_wifi_station_state() 是同步
-     * nm 消息，nm 正被 nm_start 占用时调用方永埋（实测 [conn] nm start
-     * ret=0 之后 60s 无任何后续输出，E 计划一次都没触发，AP 侧无关联）。
-     * r7 当年删了 smoke 路径的查询，漏了 conn 线程这个循环。 */
-    for (i = 0; i < 15; i++) {
-        rt_thread_mdelay(1000);
-    }
+    (void)i;
     {
         /* E 计划：绕开 nm ctrl 路径直连 wifi 层（r25 骨架） */
         extern int wm_wifi_set_config(int ifx, void *cfg);
         extern int wm_wifi_connect(void);
         int r2;
-        /* 2026-12-13：串口在以 ~7KB/s 被堆取证/spam 灌满，bt_putc 的 guard
-         * 在丢字符（实测 E25 三行打印全部丢失）。LED 是唯一不被淹没的信道：
-         * 到达 E 计划 = 快闪 3 下（PB8 低电平亮）。 */
         smk_led_blink(3);
-        rt_kprintf("[conn] 14.6 15s 到 → E 计划直连 wifi 层\n");
+        rt_kprintf("[conn] E 计划直连 wifi 层（nm_start 后立即，不等 15s）\n");
         r2 = wm_wifi_set_config(0, &cfg);
         smk_led_blink(1);
         rt_kprintf("[conn]    E25 set_config ret=%d\n", r2);
