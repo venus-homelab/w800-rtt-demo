@@ -233,26 +233,24 @@ static void conn_thread_entry(void *param)
      * 如今 ops/事件链已大幅修复。触发条件改严：15s 后 state 仍 <2
      *（含 CONNECTING 卡死形态 r24）即直连。 */
     int i;
+    /* 2026-12-13 resume-wifi：删掉循环里的 state 查询——无条件等 15s。
+     * 依据：r6/r7 铁证 + 今日实测。wm_nm_get_wifi_station_state() 是同步
+     * nm 消息，nm 正被 nm_start 占用时调用方永埋（实测 [conn] nm start
+     * ret=0 之后 60s 无任何后续输出，E 计划一次都没触发，AP 侧无关联）。
+     * r7 当年删了 smoke 路径的查询，漏了 conn 线程这个循环。 */
     for (i = 0; i < 15; i++) {
         rt_thread_mdelay(1000);
-        {
-            int st = wm_nm_get_wifi_station_state();
-            if (st == 2 /* CONNECTED */ || st == 4 /* GOT_IP */) break;
-            /* r26：DISCONNECTED(3) 也是失败——r25 的 >=2 把 3 当成功
-             * 提前 break，fallback 未触发（E25=0 实锤）。 */
-        }
     }
     {
-        int stf = wm_nm_get_wifi_station_state();
-        if (stf != 2 && stf != 4) {
-        rt_kprintf("[conn] 14.6 nm 无进展 → 直连 wifi 层\n");
+        /* E 计划：绕开 nm ctrl 路径直连 wifi 层（r25 骨架） */
         extern int wm_wifi_set_config(int ifx, void *cfg);
         extern int wm_wifi_connect(void);
-        int r2 = wm_wifi_set_config(0, &cfg);
+        int r2;
+        rt_kprintf("[conn] 14.6 15s 到 → E 计划直连 wifi 层\n");
+        r2 = wm_wifi_set_config(0, &cfg);
         rt_kprintf("[conn]    E25 set_config ret=%d\n", r2);
         r2 = wm_wifi_connect();
         rt_kprintf("[conn]    E25 wm_wifi_connect ret=%d\n", r2);
-    }
     }
     /* 连接窗口收尾（G-20 兜底已内联进 rf53 kicker；rev2 kicker 常驻不退出） */
     {

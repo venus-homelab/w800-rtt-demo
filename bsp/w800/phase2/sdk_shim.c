@@ -86,25 +86,20 @@ void irq_bridge_init(void)
         if (i == 32 + 25) continue;          /* WM_IRQ_SYS_TICK=25 → CORET，rtt tick 保留 */
         irq_vectors[i] = (void *)irq_interrupt_entry;
     }
-    /* VIC 使能（2026-12-11 深夜补）：诊断实证 ISER[0]=0 —— MAC IRQ 根本没开！
-     * 官方链由 tls_wl_init 调 wm_hal_irq_enable(WM_IRQ_MAC) 打开，但我们的
-     * macsw 起没有触发（或时序错过）。手动开 WiFi 链必需的中断：
-     *   WM_IRQ_MAC=1 / RF_CFG=2 / SEC=3 / DMA=4~9 / UART0=16 / GPIO=14/15
-     * 注意：只开位不清 pend（官方 NVIC_EnableIRQ 流程同款，ClearPending 由
-     * handler 侧做，先不越权）。CORET(25) rtt 已自管不碰。 */
-    {
-        unsigned int bits = (1u << 1)    /* MAC   */
-                          | (1u << 2)    /* RF_CFG */
-                          | (1u << 3)    /* SEC   */
-                          | (1u << 4)    /* DMA0  */
-                          | (1u << 5)    /* DMA1  */
-                          | (1u << 6)    /* DMA2  */
-                          | (1u << 7)    /* DMA3  */
-                          | (1u << 8)    /* DMA47 */
-                          | (1u << 9);   /* DMA burst */
-        VIC_ISER[0] |= bits;
-        rt_kprintf("[irq] VIC ISER[0] |= %08x (now %08x)\n", bits, VIC_ISER[0]);
-    }
+    /* 2026-12-13 resume-wifi：VIC 预使能整块关停（原为 2026-12-11 深夜的
+     * 投机补丁——当时诊断 ISER[0]=0 就手动把 MAC/RF/SEC/DMA 全开）。
+     * 关停理由（今日实测三重证据）：
+     *   1. 官方链已通：wifi_init=0、macsw 任务自建并跑事件循环，SDK 自己会
+     *      用 wm_hal_irq_enable 开它需要的 IRQ，预使能是冗余；
+     *   2. 预开位无 handler 应答 = 电平触发反复进异常/腐化的高危面——实测
+     *      野指针 0x20009de0/0x20009df0 两轮都落在 wm_hal_dma.c 的
+     *      hal_dma_ch_list 数据区，[sof] stack overflow 风暴同签名；
+     *   3. 连接路径上 iser=0xa200c3fe 还混进了 RSA(26)/CRYPTION(27)/PMU(29)
+     *      ——SDK 使能的和我们预使能的混在一起，面太大。
+     * 保留打印便于确认 SDK 官方链到底开了哪些位（对照这次实测再决定是否
+     * 需要精确补开某一个）。 */
+    rt_kprintf("[irq] bridge on (slots 32-63); VIC ISER[0] now=%08x (预使能已关)\n",
+               VIC_ISER[0]);
     rt_kprintf("[irq] bridge on (slots 32-63, coret@57 kept)\n");
 }
 
