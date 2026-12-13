@@ -45,18 +45,30 @@ def blob_lib_dir():
 
 
 def lwip_rtt_lib():
-    """lwip 的 RT-Thread 版（遗留产物）。"""
-    default = os.path.join(sdk_root(), '..', '..', 'wm_iot_sdk-placeholder')  # 占位，见下
-    p = os.environ.get('WM_LWIP_RTT')
-    if not p:
-        # 默认去当年 session 的产物目录找
-        cand = os.path.join(os.path.expanduser('~'), 'homelab', 'tmp', 'rtt-master',
-                            'bsp', 'w800', 'phase2', 'liblwip_rtt.a')
-        p = cand
-    if not os.path.isfile(p):
-        raise SdkNotFound('liblwip_rtt.a 不存在：%s\n（用 WM_LWIP_RTT 指定；该库是当年'
-                          '手搓构建的遗留产物，没有构建配方，属于技术债）' % p)
-    return p
+    """lwip 的 RT-Thread 版（遗留产物，2026-12-13 起随仓库分发）。
+
+    该库是 2026-12-11 手搓构建的二进制（SDK lwip 源码 + 我们的 sys_arch_rtt.c
+    RT-Thread 移植层），没有留存构建配方=技术债。rtt-master 被外部清理后，
+    已把该库复制进仓库 bsp/w800/phase2/prebuilt/（用户 2026-12-13 批准：
+    "如果要用的话还是复制进仓库"），默认优先用它。
+    搜索顺序：环境变量 → 仓库 prebuilt → homelab 备份 → 历史路径。
+    """
+    home = os.path.expanduser('~')
+    bsp_dir = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__))))
+    candidates = [
+        os.environ.get('WM_LWIP_RTT', ''),
+        os.path.join(bsp_dir, 'phase2', 'prebuilt', 'liblwip_rtt.a'),
+        os.path.join(home, 'homelab', 'backup', 'rtt-full-phase2', 'phase2',
+                     'liblwip_rtt.a'),
+        os.path.join(home, 'homelab', 'tmp', 'rtt-master', 'bsp', 'w800', 'phase2',
+                     'liblwip_rtt.a'),
+    ]
+    for p in candidates:
+        if p and os.path.isfile(p):
+            return p
+    raise SdkNotFound('liblwip_rtt.a 不存在（找过：%s）\n'
+                      '用 WM_LWIP_RTT 指定；该库是当年手搓构建的遗留产物，'
+                      '没有构建配方，属于技术债' % ' / '.join(candidates))
 
 
 def dt_hw_c():

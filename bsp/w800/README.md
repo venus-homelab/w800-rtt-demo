@@ -88,30 +88,47 @@ msh 命令名 = `MSH_CMD_EXPORT` 的符号名，所以导出函数叫什么，sh
    `rt_scheduler_stack_check()` 的 "stack is close to end" 告警刷屏
    （每次切回 idle 报一次）。
 
-## WiFi 进展（resume-wifi 分支，2026-12-13 实测）
+## WiFi 进展（resume-wifi 分支）
 
-已跑通的部分（串口 115200 可见）：
+### 2026-12-13 第一轮实测（v1：原样迁移）
+
+跑通的部分：
 
 - phase2 装配链 `smk 0→13` 全过：irq bridge（VIC slots 32-63）、clock、pmu/dma/gpio、
   os_internal_init、flash、partition_table、ft_param、rf_check（`loleakage cal: in use`）、
   nvs、dt_auto_init、event_init、nm_core_init、tcpip_thread、wm_nm
 - MAC 兜底生效：ft 区读出全 ff → `[mac] ft invalid -> fallback` → 填 02:42:57:38:30:30
-- `wifi info` 探针：`MAC+0x30=00000007`（hw_init 完成标志）、`MAC+0x44=10050030`（W800 芯片 ID）
+- `wifi info` 探针：`MAC+0x30=00000007`（hw_init 完成）、`MAC+0x44=10050030`（芯片 ID）
 
-**当前卡点**：`wm_wifi_init()` 内在 MAC 替身返回之后不再推进——30s 无任何输出，
-只剩 kicker 探针的周期 hex（`0x20014f18 0x00000000`）。表现：
+发现的两个干扰源（已在 v2 修掉）：
 
-- `nm state=0`（net manager 没动）、`[net] netif=0x00000000`（lwIP netif 未建）
-- 启动时报的三条错（疑点待查）：`ptb: partition table md5 checksum error`、
+1. **macsw blob 日志刷屏**：官方 driver init 的 `drv_cfg.show_info=1` 打开
+   `g_wifi_log_enable`（libmacsw bss，`tls_wl_mlme.c` 引用），SDK printf 走
+   CONFIG_LOG_PRINT_UART_DEVICE="uart0" 裸通道，实测 **81KB 二进制/几秒**，
+   把装配链输出全部淹没（看起来像"卡死不动"，其实输出被冲掉了）。
+   v2 在 `wm_wifi_init()` 返回后立刻 `g_wifi_log_enable = 0`。
+2. **rf53k kicker 每拍寄存器快照**：bt_* 快照密集写 FIFO 丢字，v2 只保留
+   psa+PING 语义与 30s 存活标记。
+
+v2 新增取证手段：
+
+- `[sewa]/[sewd]`：sem 垫片对**无限等待**（`WM_OS_WAIT_TIME_MAX`）进出各打一条
+  （线程名+sem 句柄）——锁定"哪个线程死在哪个 sem」
+- `th [name]` 命令（ota shell）：线程表（stat/sp/栈用量/优先级），走 bt_* 裸通道，
+  finsh 被抢 RX 或 console 锁时也能看现场
+
+### v2 待验证的卡点
+
+- `nm state=0`、`[net] netif=0x00000000`（lwIP netif 未建）
+- 启动时三条错（待查）：`ptb: partition table md5 checksum error`、
   `nvs_pt: read pt nvs fail`、`ft: ft_0 not found`
-- 另注意 RX 归属：ota 线程裸轮询 + finsh（tshell）都在读 uart0，命令会被抢
+- 下一步：`wifi <ssid> <pwd>` 真连（credential 请在自己串口终端里敲，别过聊天/仓库）
 
-下一步取证方向（继承当年 neptune-temp-node/rtt-full/PHASE2.md 的埋针体系）：
+### 环境备注
 
-1. `wifi <ssid> <pwd>` 真连（credential 请在自己串口终端里敲，别过聊天/仓库）
-2. 在 `wm_wifi_init` 内加 bt_mark 分段打点，定位具体死等调用
-3. 查 nvs 读失败与 wpa sync sem 的因果（当年 D 计划诊断：sync sem 被防呆吞掉 →
-   `wm_wifi_init` 提前 return → netif 未建）
+- 2026-12-13：`~/homelab/tmp/rtt-master` 被外部清理掉了，vendor/rt-thread
+  当时为空——从 upstream pinned commit 的 codeload tarball + patches/ 重建
+  （GitHub 直连只有 ~20KB/s，2.5MB 的包爬了 6 分钟）
 
 ## 已知边界
 

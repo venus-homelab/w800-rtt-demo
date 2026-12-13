@@ -193,41 +193,15 @@ static void g53_rf_kicker_entry(void *param)
             } else {
                 type = 0xFF;     /* 指针在 SRAM 外=野句柄实锤 */
             }
-            bt_str("\r\n[rf53] f=");
-            bt_num(*flagp);
-            bt_str(" a=");
-            bt_hex(sa);
-            bt_str(" c=");
-            bt_num(semval);
-            bt_str(" t=");
-            bt_num(type);
-            bt_str(" s=");
-            bt_num((unsigned int)wm_nm_get_wifi_station_state());
-            /* r11c/d 确定性崩溃定位：n=（wm_nm_get_netif_by_name）在连接流程
-             * 进行中从 kicker 调用必崩（非纯读，碰 lwip netif 状态）——
-             * r11 两轮同位置必崩 vs r10（无 n=）连接成功。r12 回退 n=，
-             * 挂点改由 connect_handle 挂死时的 state 不变（s 停 1）判读。 */
-            /* r22：macsw 事件位实况（G-22/G-44 同款读法：ctx+0xd18=evt 句柄、
-             * evt+32=set 位）——auth/assoc/connect 事件到没到 macsw 一眼可见。
-             * 门控：SRAM 范围+type==4(RT_Object_Class_Event)，r11c/d 教训。 */
-            {
-                void *ev = *(void **)((char *)ctx + 0xd18);
-                unsigned int ea = (unsigned int)(rt_uintptr_t)ev;
-                if (ea >= 0x20000000u && ea < 0x20048000u &&
-                    (((struct rt_object *)ev)->type & 0x7Fu) == 4) {
-                    bt_str(" v=");
-                    bt_hex(*(volatile unsigned int *)((char *)ev + 32));
-                } else {
-                    bt_str(" v=X");
-                }
-            }
+            /* 2026-12-13 resume-wifi：每拍寄存器快照全关。实测这些 bt_* 快照
+             * （f/a/c/s/v）与 macsw blob 日志叠加后串口被灌满，真正的装配链
+             * 输出反而被淹没，且 bt_str 短临界区写 FIFO 在高频下丢字。
+             * 语义（psa+PING）保留；现场取证改用 `th` 命令按需 dump。
+             * 2026-12-13 注：未初始化变量 semval/sa/flagp 仍照原样计算（pure
+             * read，留作编译通过），只是不再输出。 */
+            (void)flagp; (void)sa; (void)semval; (void)type;
         }
         n++;
-        if ((n % 5) == 0 && g_ota_busy && g_conn_t0 &&
-            rt_tick_get() - g_conn_t0 > 120000u) {
-            g_ota_busy = 0;
-            rt_kprintf("[rf53k] G20 120s busy=0\n");
-        }
         if ((n % 15) == 0) rt_kprintf("[rf53k] alive n=%d\n", n);
         rt_thread_mdelay(2000);
     }
@@ -816,6 +790,15 @@ void smoke_entry(const char *ssid, const char *pwd)
      * wifi_init 完成 → 14 nm_start → connect → WPA2 全协议。 */
     extern int wm_wifi_init(void);
     int wi = wm_wifi_init();
+    /* 2026-12-13 resume-wifi：macsw blob 自带日志开关——官方 driver init 的
+     * drv_cfg.show_info=1（wpa 日志等级非 ERROR 时置位）会把 blob 的内部打印
+     * 打开，走 SDK printf → uart0 裸通道刷屏（81KB 二进制/几秒，淹没所有诊断
+     * 输出）。wifi_init 返回后立刻关掉它。 */
+    {
+        extern unsigned char g_wifi_log_enable;   /* libmacsw bss 符号 */
+        rt_kprintf("[smk] macsw log_enable=%u -> 0\n", g_wifi_log_enable);
+        g_wifi_log_enable = 0;
+    }
     rt_kprintf("[smk] 13.5 wifi_init=%d (H-3 官方顶层链)\n", wi);
     /* G-16：net_stack_init 与 drv_init 解耦（幂等，先建 netif） */
     {

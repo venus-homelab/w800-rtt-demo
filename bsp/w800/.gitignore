@@ -20,3 +20,6 @@ compile_commands.json
 # 编译中间产物（--save-temps 等）
 *.i
 *.s
+
+# 预编译 SDK 二进制：lwip 的 RT-Thread 版（当年手搓构建、无配方，WiFi 分支必需）
+!phase2/prebuilt/*.a

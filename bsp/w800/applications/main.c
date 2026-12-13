@@ -256,6 +256,8 @@ static void ota_xmodem_recv(unsigned int total_size)
     }
 }
 
+static void th_dump_one(const char *name, rt_thread_t t);
+
 static void ota_cmd_exec(const char *line)
 {
     if (line[0] == 0) return;
@@ -324,11 +326,74 @@ static void ota_cmd_exec(const char *line)
         bt_str(ssid);
         bt_str("\r\n");
         smoke_entry(ssid, pwd);
+    } else if (line_is(line, "th")) {
+        /* 2026-12-13 resume-wifi 新增：线程表（finsh 卡住/被抢 RX 时的替代 ps）
+         * 为什么不用 finsh 的 ps：finsh RX 走 uart0_rx 轮询线程，和本线程裸读
+         * 同一个 FIFO 会抢字节；且 finsh 输出依赖 console 锁，被 SDK 线程持有
+         * 时会静默。th 走 bt_* 裸通道，永远打得出来。
+         * 用法：th [name]；stat: 0=INIT 1=CLOSE 2=READY 3=RUNNING 4+=SUSPEND */
+        char *a = (char *)line + 2;
+        int i;
+        while (*a == ' ') a++;
+        if (*a) {
+            rt_thread_t t = rt_thread_find(a);   /* a 是命令行缓冲，非 const */
+            if (t == RT_NULL) {
+                bt_str("[th] no such thread: ");
+                bt_str(a);
+                bt_str("\r\n");
+            } else {
+                th_dump_one(a, t);
+            }
+            bt_str("\r\n");
+            return;
+        }
+        {
+            static const char *const known[] = {
+                "ota", "tshell", "led", "idle", "rfk", "uart0_rx",
+                "tcpip_thread", "wm_nm", "event", "macsw",
+                "wpa_supplicant", "main", RT_NULL
+            };
+            for (i = 0; known[i] != RT_NULL; i++) {
+                rt_thread_t t = rt_thread_find((char *)known[i]);
+                if (t == RT_NULL) {
+                    bt_str("  ---- ");
+                    bt_str(known[i]);
+                    bt_str(": (none)\r\n");
+                } else {
+                    th_dump_one(known[i], t);
+                }
+            }
+            bt_str("  ---- done\r\n");
+        }
     } else {
         bt_str("\r\n[cmd] ? ");
         bt_str(line);
-        bt_str(" (cmds: ver|upd:<size>|dump <hex>)\r\n");
+        bt_str(" (cmds: ver|upd:<size>|dump <hex>|wifi|th)\r\n");
     }
+}
+
+/* 2026-12-13 resume-wifi：线程表 dump（bt_* 裸通道，finsh 卡死时也能看现场）。
+ * stat: 0=INIT 1=CLOSE 2=READY 3=RUNNING 4+=SUSPEND；used=stack_top-sp。
+ * 注：RT-Thread 5.x 的优先级在 per-CPU scheduler context 里，struct rt_thread
+n * 没有该字段，故不打印优先级（要看得上 finsh 的 ps）。 */
+static void th_dump_one(const char *name, rt_thread_t t)
+{
+    unsigned int top  = (unsigned int)(rt_uintptr_t)t->stack_addr + (unsigned int)t->stack_size;
+    unsigned int sp   = (unsigned int)(rt_uintptr_t)t->sp;
+    unsigned int base = (unsigned int)(rt_uintptr_t)t->stack_addr;
+    unsigned int used = (sp >= base && sp <= top) ? (top - sp) : 0xFFFFFFFFu;
+
+    bt_str("  ");
+    bt_str(name);
+    bt_str(": stat=");
+    bt_num((unsigned)t->sched_thread_ctx.stat & 0x07u);
+    bt_str(" sp=");
+    bt_hex(sp);
+    bt_str(" used=");
+    bt_num(used);
+    bt_str("/");
+    bt_num((unsigned)t->stack_size);
+    bt_str("\r\n");
 }
 
 static void ota_entry(void *param)

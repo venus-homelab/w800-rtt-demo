@@ -11,6 +11,9 @@
 # 环境变量：
 #   UPSTREAM_URL  默认 https://github.com/RT-Thread/rt-thread.git
 #   UPSTREAM_SHA  默认见 patches/UPSTREAM.md 的 pinned commit
+#
+# 历史教训（2026-12-13）：浅克隆后直接 checkout pinned SHA 必败——depth 1 的
+# 对象库里没有那个 commit。正法=先 fetch 指定 SHA 再 checkout FETCH_HEAD。
 set -e
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -27,18 +30,17 @@ if [ -d "$VENDOR/.git" ] || [ -f "$VENDOR/.git" ]; then
     say "vendor/rt-thread 已存在，执行更新"
     git -C "$VENDOR" remote set-url origin "$UPSTREAM_URL" 2>/dev/null || \
         git -C "$VENDOR" remote add origin "$UPSTREAM_URL"
-    git -C "$VENDOR" fetch --depth 1 origin "$UPSTREAM_SHA" 2>/dev/null || \
-        git -C "$VENDOR" fetch origin
-    git -C "$VENDOR" checkout --detach "$UPSTREAM_SHA" 2>/dev/null || \
-        git -C "$VENDOR" checkout --detach FETCH_HEAD
 else
     rm -rf "$VENDOR"
-    say "clone $UPSTREAM_URL @ $UPSTREAM_SHA（浅克隆）"
+    say "初始化空仓库（.git init + remote，避免 clone 全量 ref）"
     mkdir -p "$(dirname "$VENDOR")"
-    git clone --depth 1 --no-single-branch "$UPSTREAM_URL" "$VENDOR" 2>/dev/null || \
-        git clone "$UPSTREAM_URL" "$VENDOR"
-    git -C "$VENDOR" checkout --detach "$UPSTREAM_SHA"
+    git init -q "$VENDOR"
+    git -C "$VENDOR" remote add origin "$UPSTREAM_URL"
 fi
+
+say "fetch pinned commit $UPSTREAM_SHA（--depth 1）"
+git -C "$VENDOR" fetch -q --depth 1 origin "$UPSTREAM_SHA"
+git -C "$VENDOR" checkout -q --detach FETCH_HEAD
 
 say "应用本地补丁"
 for p in "$PATCHES"/[0-9]*.patch; do
@@ -55,4 +57,4 @@ for p in "$PATCHES"/[0-9]*.patch; do
 done
 
 say "完成：$VENDOR"
-say "回到仓库根执行： cd bsp/w800 && scons -j4"
+say "回到 bsp/w800 执行： scons -j4"

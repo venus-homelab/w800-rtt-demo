@@ -497,9 +497,20 @@ wm_os_status_t wm_os_internal_sem_acquire(wm_os_sem_t sem, uint32_t wait_time)
      * （G-8/G-9 老鬼）在 r20 WDT 自愈下表现为每 150s 一轮复位循环。
      * 30s 超时让 blob 走错误路径而非拖死系统（全垫片 sem 等待统一上限）。 */
     {
+        /* 2026-12-13 resume-wifi：无线等待是"永久卡死"高危形态（wm_wifi_init 的
+         * sync sem 就是这类），进出各打一条：哪条线程卡在哪个 sem 上一目了然。
+         * 有限等待调用极频繁（eloop/wpa 定时器），不打印防刷屏。 */
+        int forever = (wait_time == WM_OS_WAIT_TIME_MAX);
         uint32_t wt = wait_time;
-        if (wt == WM_OS_WAIT_TIME_MAX) wt = 30000u;   /* 30s 上限（tick=ms） */
+        if (forever) {
+            wt = 30000u;   /* 30s 上限（tick=ms） */
+            rt_kprintf("[sewa] FOREVER th=%s sem=%p\n",
+                       rt_thread_self() ? rt_thread_self()->parent.name : "?",
+                       (void *)sem);
+        }
         e = rt_sem_take((rt_sem_t)sem, WM_TICKS(wt));
+        if (forever)
+            rt_kprintf("[sewd] ret=%d sem=%p\n", (int)e, (void *)sem);
     }
     if (e == RT_EOK)     return WM_OS_SUCCESS;
     if (e == -RT_ETIMEOUT) return WM_OS_TIMEOUT;
