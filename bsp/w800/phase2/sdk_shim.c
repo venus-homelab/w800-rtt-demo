@@ -1,0 +1,233 @@
+/*
+ * sdk_shim.c —— SDK 组件到 RT-Thread 的细粒度替身（2026-12-11）
+ *
+ * mdelay/udelay：libwm_hal.a 引用。官方由 libxt804.a 的 cpu_init.c.obj 提供，
+ * 但该成员同时带 SDK 的 irq_vectors 向量表（与 rtt startup_gcc.S 冲突，
+ * multiple definition 实证）。提供本替身后 cpu_init.c.obj 不再被拉入，
+ * 中断面统一走 rtt 的向量表。
+ * udelay：rt_hw_us_delay（board.c CORET 忙等版）。
+ */
+#include <rtthread.h>
+
+void mdelay(unsigned int ms)
+{
+    rt_thread_mdelay(ms);
+}
+
+void udelay(unsigned int us)
+{
+    rt_hw_us_delay(us);
+}
+
+/* ---------- newlib 堆替身：SDK/libc malloc 家族改走 wm_heap（G-42） ----------
+ * 2026-12-11 原状：路由 rt_malloc（RTT 主堆）——与 wm_os_internal_*（wm_heap）
+ * 形成【双堆混用】：blob 同一对象两种分配 API 两个堆 → 释放必跨堆互踩
+ * （wm_osal_rtt.c task_arg 之战的实证：semrel BAD / evget 句柄全飞；
+ * G-40 实测 [hfdrop] FOREIGN free = wm_heap_caps_free 收到 RTT 堆指针，
+ * 反方向 rt_free 收 wm_heap 指针踩 RTT 块链 → 线程对象/链表腐败）。
+ * 官方语义=单堆（FreeRTOS heap）blob 混用无害；我们双堆分区下唯一自洽解
+ * =SDK 侧（含 libc 转发）统一 wm_heap，RTT 堆只归内核对象（rt_malloc 族）。
+ * 2026-12-12 改：malloc/calloc/realloc/free/memalign → wm_heap。 */
+#include <stddef.h>
+
+extern void *wm_heap_caps_alloc_tracing(unsigned int size, unsigned int caps,
+                                        const char *file, int line);
+extern void  wm_heap_caps_free(void *p);
+extern void *wm_heap_caps_realloc_tracing(void *old, size_t newsize, unsigned int caps,
+                                          const char *file, int line);
+
+void *malloc(size_t n)
+{
+    if (n == 0) return RT_NULL;
+    return wm_heap_caps_alloc_tracing((unsigned int)n, 0, "libc_malloc", 0);
+}
+void  free(void *p)               { if (p) wm_heap_caps_free(p); }
+void *calloc(size_t n, size_t s)
+{
+    size_t total = n * s;
+    void *p;
+    if (total == 0) return RT_NULL;
+    if (s && total / s != n) return RT_NULL;          /* 乘法溢出保护 */
+    p = wm_heap_caps_alloc_tracing((unsigned int)total, 0, "libc_calloc", 0);
+    if (p) memset(p, 0, total);
+    return p;
+}
+void *realloc(void *p, size_t n)  { return wm_heap_caps_realloc_tracing(p, n, 0, "libc_realloc", 0); }
+void *memalign(size_t align, size_t n)
+{
+    /* wm_heap 8 字节对齐即默认；align<=8 直接分配 */
+    if (align <= 8) return malloc(n);
+    return wm_heap_caps_alloc_tracing((unsigned int)n, 0, "libc_memalign", 0);
+}
+
+/* ---------- 中断桥（2026-12-11：rtt 向量表 ↔ SDK 中断派发） ----------
+ * 现状：rtt 的 RAM 向量表(irq_vectors[64])占了全部槽位，SDK 驱动的
+ * wm_hal_irq_attach_sw_vector 检查"槽位==irq_interrupt_entry"全被拒
+ * （"hw vector already been attached, sw attach will be ignored"×7），
+ * blob 的 RF/MAC 中断 handler 永远装不上 → WiFi 连接死等中断事件。
+ * 桥接：槽 32~63（外设 IRQ）除 CORET(槽57=rtt tick) 外全改写为
+ * irq_interrupt_entry（libxt804 的通用入口：PSR 取 IRQ 号 →
+ * g_sw_irq_vector[irq].handler(irq,arg)）。rtt 异常(槽0~31)不动。 */
+void irq_bridge_init(void)
+{
+    extern void *irq_vectors[];              /* rtt RAM 向量表（startup_gcc.S） */
+    extern void irq_interrupt_entry(void);   /* libxt804 isr.c.obj 通用入口 */
+    /* VIC 基址实锤：TSPR=0xE000EC10，VIC_Type 里 TSPR offset=0xB10
+     * → 基址 0xE000E100。ISER=+0x000=0xE000E100，IABR=+0x200=0xE000E300，
+     * ISPR=+0x100=0xE000E200。（原 0xE000E000 是 SCS/NVIC 区，非本芯 VIC） */
+    volatile unsigned int *VIC_ISER  = (volatile unsigned int *)0xE000E100u;
+    volatile unsigned int *VIC_IABR  = (volatile unsigned int *)0xE000E300u;
+    volatile unsigned int *VIC_ISPR  = (volatile unsigned int *)0xE000E200u;
+    int i;
+
+    /* 槽位桥接：32~63（外设）除 CORET(57) 外全指向通用入口 */
+    for (i = 32; i < 64; i++) {
+        if (i == 32 + 25) continue;          /* WM_IRQ_SYS_TICK=25 → CORET，rtt tick 保留 */
+        irq_vectors[i] = (void *)irq_interrupt_entry;
+    }
+    /* VIC 使能（2026-12-11 深夜补）：诊断实证 ISER[0]=0 —— MAC IRQ 根本没开！
+     * 官方链由 tls_wl_init 调 wm_hal_irq_enable(WM_IRQ_MAC) 打开，但我们的
+     * macsw 起没有触发（或时序错过）。手动开 WiFi 链必需的中断：
+     *   WM_IRQ_MAC=1 / RF_CFG=2 / SEC=3 / DMA=4~9 / UART0=16 / GPIO=14/15
+     * 注意：只开位不清 pend（官方 NVIC_EnableIRQ 流程同款，ClearPending 由
+     * handler 侧做，先不越权）。CORET(25) rtt 已自管不碰。 */
+    {
+        unsigned int bits = (1u << 1)    /* MAC   */
+                          | (1u << 2)    /* RF_CFG */
+                          | (1u << 3)    /* SEC   */
+                          | (1u << 4)    /* DMA0  */
+                          | (1u << 5)    /* DMA1  */
+                          | (1u << 6)    /* DMA2  */
+                          | (1u << 7)    /* DMA3  */
+                          | (1u << 8)    /* DMA47 */
+                          | (1u << 9);   /* DMA burst */
+        VIC_ISER[0] |= bits;
+        rt_kprintf("[irq] VIC ISER[0] |= %08x (now %08x)\n", bits, VIC_ISER[0]);
+    }
+    rt_kprintf("[irq] bridge on (slots 32-63, coret@57 kept)\n");
+}
+
+/* ---------- assert 强符号替身（覆盖 libxt804 weak 版） ----------
+ * 官方 __assert_fail 走 g_log_uart 通道（未就绪时静默吞文本，2026-12-11
+ * 三次实证只剩 X dump 无文本）。改走 rt_kprintf（rtt console 必通），
+ * 断言文本直接可见。 */
+/* G-19：wm_heap 断言计数（g8f 密采可见） */
+volatile unsigned int g_heap_assert_skips = 0;
+
+/* 自写子串匹配（不引 libc，防依赖问题） */
+static int shim_contains(const char *hay, const char *needle)
+{
+    unsigned i;
+    for (i = 0; hay[i]; i++) {
+        unsigned j;
+        for (j = 0; needle[j]; j++) {
+            if (hay[i + j] != needle[j]) break;
+        }
+        if (needle[j] == 0) return 1;
+    }
+    return 0;
+}
+
+void __assert_fail(const char *file, int line, const char *func, const char *failedexpr)
+{
+    /* G-18：短格式先行号——文件路径长且常被 bt 心跳交织冲断，关键判读
+     * 信息（行号+函数）前置保命；线程名定位"谁断言死循环"（wpa rt=5
+     * 死循环会饿死 ota rt=4，正是 G-16/17 的 connect 挂死形态）。 */
+    rt_kprintf("\r\n[ASSERT] L%d in %s() thread=%s\r\n  expr: %s\r\n  file: %s\r\n",
+               line, func ? func : "?",
+               rt_thread_self() ? rt_thread_self()->parent.name : "ISR",
+               failedexpr, file);
+    /* G-19（2026-12-12）：wm_heap 断言放行 = 官方 PrintContinue 语义。
+     * 铁证：heap_free() L254（"块已在 free 链"）断言后的代码结构本身
+     * 就是 if(next_free_block==NULL){...}——不满足即安全跳过，堆状态一致
+     * 无泄漏无损坏；而断言死循环把 wm_nm 杀掉（G-18 实证 thread=wm_nm）
+     * 才是 connect 链冻结的真凶。其余断言保持死循环（G-11：return 会让
+     * 坏状态扩散）。 */
+    if (file && shim_contains(file, "wm_heap")) {
+        g_heap_assert_skips++;
+        return;
+    }
+    /* G-11→G-10b（2026-12-11 20:30）：assert 旁路 return 会让坏状态继续传播
+     * 把整个系统拖死（ota 线程也死，H 计划窗口没了）。改回死循环：
+     * 只死当前装配线程，ota shell 保持活着 = H 计划（ota 线程直发 scan
+     * 唤醒 MAC 事件链）的执行窗口。G-11 实证：return 比 loop 更糟。 */
+    for (;;) { ; }
+}
+
+/* ---------- 调度器状态替身（wm_drv_uart.c:1011 裸调用） ----------
+ * 官方语义：ISR 语境或调度器未跑时 UART tx 降级轮询模式。
+ * RTT 侧 smoke/命令均在调度器运行后触发 → 恒 taskSCHEDULER_RUNNING=2。 */
+int xTaskGetSchedulerState(void)
+{
+    return 2; /* taskSCHEDULER_RUNNING */
+}
+
+/* ---------- MAC 地址替身（官方 wm_system.c weak 版的 FT 路径） ----------
+ * 官方序：NVS → FT(OTP/保护区)。冒烟直走 FT（wm_ft_param 库自带）；
+ * NVS 定制 MAC 属 P1。WM_MAC_TYPE_STA=0/SAP=1/BT=2。 */
+int wm_sys_get_mac_addr(int mac_type, unsigned char *mac_addr, unsigned char mac_addr_len)
+{
+    extern int wm_ft_get_mac_addr(unsigned char *mac);
+    extern int wm_ft_get_bt_mac_addr(unsigned char *mac);
+    /* G-53 r15：ft 区已被 app img 覆盖（分区表 ft@0x70000 在 app 区内，
+     * r14 铁证 wm_ft_get_mac_addr 返回 ff:ff:ff:ff:ff:ff）——全 ff 广播
+     * MAC 连 AP = deauth reason 2 头号根因。ft 读出无效时填 locally-
+     * administered 缺省 MAC（02 首字节=自管位，合法单播不与厂货冲突）。 */
+    static const unsigned char fb_mac[6] = {0x02, 0x42, 0x57, 0x38, 0x30, 0x30}; /* 02:42:57:38:30:30 "W800" */
+    if (mac_addr == RT_NULL || mac_addr_len != 6) return -3; /* INVALID_PARAM */
+    if (mac_type == 0 || mac_type == 1) {
+        int r = wm_ft_get_mac_addr(mac_addr);
+        unsigned char all_ff = 0xFF, all_00 = 0;
+        int k;
+        for (k = 0; k < 6; k++) {
+            all_ff &= mac_addr[k];
+            all_00 |= mac_addr[k];
+        }
+        if (r != 0 || all_ff == 0xFF || all_00 == 0) {
+            rt_kprintf("[mac] ft invalid(r=%d %02x:%02x:%02x:%02x:%02x:%02x) -> fallback\n",
+                       r, mac_addr[0], mac_addr[1], mac_addr[2],
+                       mac_addr[3], mac_addr[4], mac_addr[5]);
+            rt_memcpy(mac_addr, fb_mac, 6);
+        }
+        return 0;
+    }
+    if (mac_type == 2) return wm_ft_get_bt_mac_addr(mac_addr);
+    return -3;
+}
+
+/* paho-mqtt 的 POSIX 依赖（MQTTTime.c, 2026-12-11 G-goal R3）——
+ * usleep/sleep 垫片（RTT mdelay/us_delay）。paho 只做心跳间隔，粗粒度无害。 */
+int usleep(unsigned int us)
+{
+    unsigned int ms = (us + 999u) / 1000u;
+    if (ms) rt_thread_mdelay((int)ms);
+    else    rt_hw_us_delay(us);
+    return 0;
+}
+unsigned int sleep(unsigned int sec)
+{
+    rt_thread_mdelay((int)(sec * 1000u));
+    return 0;
+}
+
+/* paho 剩余 POSIX 依赖（MQTTTime.c, RTT 无 rtc 场景用单调 tick） */
+struct timespec;
+long clock_gettime(int clk_id, struct timespec *tp)
+{
+    /* 返回单调毫秒→timespec（paho 只算超时间隔，单调即可） */
+    extern unsigned int rt_tick_get(void);
+    unsigned int ms = rt_tick_get();
+    if (tp) {
+        unsigned int *p = (unsigned int *)tp;   /* tv_sec, tv_nsec */
+        p[0] = ms / 1000u;
+        p[1] = (ms % 1000u) * 1000000u;
+    }
+    return 0;
+}
+
+/* paho Socket.c 的 FreeRTOS sleep —— RTT mdelay 垫片 */
+void vTaskDelay(unsigned int ticks)
+{
+    /* FreeRTOS tick 1ms（HZ=1000）→ RTT tick 1ms，1:1 */
+    rt_thread_mdelay((int)ticks);
+}

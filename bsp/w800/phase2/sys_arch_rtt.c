@@ -1,0 +1,272 @@
+/*
+ * sys_arch_rtt.c —— lwip sys_arch 的 RT-Thread 实现（路线A，2026-12-11）
+ *
+ * 背景：liblwip.a 的 sys_arch.c.obj 是 FreeRTOS 版（8 个 xQueue、xSemaphore 符号），
+ * 已从 liblwip_rtt.a 剔除（ar d）；本文件提供同名接口，映射 RT-Thread。
+ * 接口语义逐条对照官方 port/sys_arch.c（2026-12-11 精读）：
+ *   - sys_arch_sem_wait/fetch: timeout=0 → 永久；超时 → SYS_ARCH_TIMEOUT；
+ *     成功返回等待 ms（官方直接 return 0，lwip 内部计时用 sys_now，跟随）
+ *   - sys_sem_new: binary + count==1 时初始 give —— RTT 用计数信号量直接给初值
+ *   - sys_mbox_post: 官方阻塞版 —— RTT rt_mq_send 非阻塞，循环+mdelay 兜底
+ *   - sys_arch_protect: 官方用全局信号量锁（非关中断），同款
+ *   - netconn per-thread sem（LWIP_NETCONN_SEM_PER_THREAD=1，lwipopts.h:148）:
+ *     官方靠 FreeRTOS pvTaskSemGet/vTaskSemSet 槽；RTT 无 per-task 槽，
+ *     自建 8 项 {tid,sem} 线性表，rt_enter_critical 保护
+ * 优先级映射与 wm_osal_rtt.c 同宏：rt = 31 - 2*wm。
+ */
+#include "arch/sys_arch.h"      /* 必须第一：guard 屏蔽官方 FreeRTOS 版 arch 头 */
+#include "lwip/opt.h"
+#include "lwip/sys.h"
+#include "lwip/debug.h"
+#include "arch/sys_arch.h"
+#include <rtthread.h>
+#include <string.h>
+
+/* 2026-12-11: mq 断言排查打点（定位后删） */
+#define SMK_DEBUG 1
+#if SMK_DEBUG
+#include <rthw.h>
+#define SMK_LOG(fmt, ...)   rt_kprintf("[sys] " fmt "\n", ##__VA_ARGS__)
+#else
+#define SMK_LOG(fmt, ...)
+#endif
+
+/* ---------- per-thread sem 表（netconn API 用） ---------- */
+#define NCONN_SEM_SLOTS 8
+static struct { rt_thread_t tid; sys_sem_t sem; } g_nconn_sem[NCONN_SEM_SLOTS];
+
+/* ---------- protect 锁（官方同款：信号量，非关中断） ---------- */
+static sys_sem_t g_protect_lock = SYS_SEM_NULL;
+
+/* ---------- 时间 ---------- */
+u32_t sys_now(void)
+{
+    return (u32_t)rt_tick_get_millisecond();
+}
+
+u32_t sys_jiffies(void)
+{
+    return (u32_t)rt_tick_get();
+}
+
+/* ---------- init ---------- */
+void sys_init(void)
+{
+    rt_memset(g_nconn_sem, 0, sizeof(g_nconn_sem));
+    g_protect_lock = (sys_sem_t)rt_sem_create("lwprot", 1, RT_IPC_FLAG_PRIO);
+}
+
+void sys_deinit(void)
+{
+    if (g_protect_lock != SYS_SEM_NULL) {
+        rt_sem_delete((rt_sem_t)g_protect_lock);
+        g_protect_lock = SYS_SEM_NULL;
+    }
+}
+
+/* ---------- 信号量 ---------- */
+err_t sys_sem_new(sys_sem_t *sem, u8_t count)
+{
+    rt_sem_t s;
+    if (sem == RT_NULL) return ERR_MEM;
+    s = rt_sem_create("lwsem", count, RT_IPC_FLAG_PRIO);
+    *sem = (sys_sem_t)s;
+    return (s != RT_NULL) ? ERR_OK : ERR_MEM;
+}
+
+void sys_sem_free(sys_sem_t *sem)
+{
+    if (sem && *sem) {
+        rt_sem_delete((rt_sem_t)*sem);
+        *sem = SYS_SEM_NULL;
+    }
+}
+
+void sys_sem_signal(sys_sem_t *sem)
+{
+    if (sem && *sem)
+        rt_sem_release((rt_sem_t)*sem);
+}
+
+u32_t sys_arch_sem_wait(sys_sem_t *sem, u32_t timeout)
+{
+    rt_err_t ret;
+    rt_int32_t to;
+
+    if ((sem == RT_NULL) || (*sem == SYS_SEM_NULL)) return 0;
+    to = (timeout == 0) ? RT_WAITING_FOREVER : (rt_int32_t)timeout; /* 1ms=1tick */
+
+    ret = rt_sem_take((rt_sem_t)*sem, to);
+    return (ret == RT_EOK) ? 0 : SYS_ARCH_TIMEOUT;
+}
+
+int sys_sem_valid(sys_sem_t *sem)
+{
+    return ((sem != RT_NULL) && (*sem != SYS_SEM_NULL)) ? 1 : 0;
+}
+
+void sys_sem_set_invalid(sys_sem_t *sem)
+{
+    if (sem != RT_NULL) *sem = SYS_SEM_NULL;
+}
+
+/* ---------- 邮箱 ---------- */
+err_t sys_mbox_new(sys_mbox_t *mbox, int size)
+{
+    rt_mq_t q;
+    if (mbox == RT_NULL) return ERR_MEM;
+    q = rt_mq_create("lwmq", sizeof(void *), (rt_uint16_t)size, RT_IPC_FLAG_PRIO);
+    SMK_LOG("mbox_new mbox=%p q=%p size=%d", (void *)mbox, (void *)q, size);
+    *mbox = (sys_mbox_t)q;
+    return (q != RT_NULL) ? ERR_OK : ERR_MEM;
+}
+
+void sys_mbox_free(sys_mbox_t *mbox)
+{
+    if (mbox && *mbox) {
+        rt_mq_delete((rt_mq_t)*mbox);
+        *mbox = SYS_MBOX_NULL;
+    }
+}
+
+void sys_mbox_post(sys_mbox_t *mbox, void *msg)
+{
+    if (mbox && *mbox) {
+        SMK_LOG("post mbox=%p q=%p", (void *)mbox, *mbox);
+        /* 官方阻塞语义：RTT mq_send 非阻塞，满则让出后重试 */
+        while (rt_mq_send((rt_mq_t)*mbox, &msg, sizeof(void *)) != RT_EOK)
+            rt_thread_mdelay(1);
+        return;
+    }
+    SMK_LOG("post BAD mbox=%p", (void *)mbox);
+}
+
+err_t sys_mbox_trypost(sys_mbox_t *mbox, void *msg)
+{
+    if (mbox && *mbox) {
+        SMK_LOG("trypost mbox=%p q=%p", (void *)mbox, *mbox);
+        return (rt_mq_send((rt_mq_t)*mbox, &msg, sizeof(void *)) == RT_EOK)
+               ? ERR_OK : ERR_MEM;
+    }
+    SMK_LOG("trypost BAD mbox=%p", (void *)mbox);
+    return ERR_MEM;
+}
+
+/* tcpip.c.obj 引用（官方 FreeRTOS 特化路径）；ISR 语境非阻塞投递 */
+err_t sys_mbox_trypost_fromisr(sys_mbox_t *mbox, void *msg)
+{
+    SMK_LOG("fromisr mbox=%p q=%p isr=%d", (void *)mbox, mbox ? *mbox : 0, rt_interrupt_get_nest());
+    if (mbox && *mbox)
+        return (rt_mq_send((rt_mq_t)*mbox, &msg, sizeof(void *)) == RT_EOK)
+               ? ERR_OK : ERR_MEM;
+    return ERR_MEM;
+}
+
+u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
+{
+    rt_err_t ret;
+    rt_int32_t to;
+    void *dummy;
+
+    if ((mbox == RT_NULL) || (*mbox == SYS_MBOX_NULL)) return 0;
+    if (msg == RT_NULL) msg = &dummy;
+    to = (timeout == 0) ? RT_WAITING_FOREVER : (rt_int32_t)timeout;
+
+    ret = rt_mq_recv((rt_mq_t)*mbox, msg, sizeof(void *), to);
+    if (ret != RT_EOK) {
+        *msg = RT_NULL;
+        return SYS_ARCH_TIMEOUT;
+    }
+    return 0;
+}
+
+int sys_mbox_valid(sys_mbox_t *mbox)
+{
+    return ((mbox != RT_NULL) && (*mbox != SYS_MBOX_NULL)) ? 1 : 0;
+}
+
+void sys_mbox_set_invalid(sys_mbox_t *mbox)
+{
+    if (mbox != RT_NULL) *mbox = SYS_MBOX_NULL;
+}
+
+/* ---------- 线程 ---------- */
+sys_thread_t sys_thread_new(const char *name, lwip_thread_fn thread, void *arg,
+                            int stacksize, int prio)
+{
+    /* 直接复用垫片 task_create（含优先级映射 rt=31-2*wm） */
+    extern int wm_os_internal_task_create(void *task, const char *name,
+                                          void (*entry)(void *), void *param,
+                                          unsigned int stk, unsigned int prio,
+                                          unsigned int flag);
+    void *task = RT_NULL;
+    if (wm_os_internal_task_create(&task, name, (void (*)(void *))thread,
+                                   arg, (unsigned int)stacksize,
+                                   (unsigned int)prio, 0u) != 0)
+        return RT_NULL;
+    return (sys_thread_t)task;
+}
+
+/* ---------- 临界区（官方：全局信号量锁） ---------- */
+sys_prot_t sys_arch_protect(void)
+{
+    if (g_protect_lock == SYS_SEM_NULL) sys_init();
+    rt_sem_take((rt_sem_t)g_protect_lock, RT_WAITING_FOREVER);
+    return 1;
+}
+
+void sys_arch_unprotect(sys_prot_t pval)
+{
+    (void)pval;
+    if (g_protect_lock != SYS_SEM_NULL)
+        rt_sem_release((rt_sem_t)g_protect_lock);
+}
+
+/* ---------- FreeRTOS 裸调用替身 ----------
+ * tcpip.c:130（官方调试残留）在 ISR 语境查 mbox 积压仅用于打印。
+ * RTT 无公开的消息计数 API，stub 返回 0（永不打印），语义无害。
+ * 若日后真需要计数：在 rt_mq 控制块上自读 entry 数（P1）。 */
+unsigned int uxQueueMessagesWaitingFromISR(void *queue)
+{
+    (void)queue;
+    return 0;
+}
+
+/* ---------- netconn per-thread sem（LWIP_NETCONN_SEM_PER_THREAD=1） ---------- */
+sys_sem_t *sys_lwip_netconn_thread_sem_get(void)
+{
+    rt_thread_t self = rt_thread_self();
+    int i, slot = -1;
+    rt_base_t level = rt_hw_interrupt_disable();
+
+    for (i = 0; i < NCONN_SEM_SLOTS; i++) {
+        if (g_nconn_sem[i].tid == self) { slot = i; break; }
+        if (g_nconn_sem[i].tid == RT_NULL && slot < 0) slot = i;
+    }
+    if (slot < 0) { rt_hw_interrupt_enable(level); return RT_NULL; }
+
+    if (g_nconn_sem[slot].tid != self) {
+        rt_sem_t s = rt_sem_create("lwcs", 0, RT_IPC_FLAG_PRIO);
+        if (s == RT_NULL) { rt_hw_interrupt_enable(level); return RT_NULL; }
+        g_nconn_sem[slot].tid = self;
+        g_nconn_sem[slot].sem = (sys_sem_t)s;
+    }
+    rt_hw_interrupt_enable(level);
+    return &g_nconn_sem[slot].sem;
+}
+
+void sys_lwip_netconn_thread_sem_del(void *tcb)
+{
+    rt_thread_t t = (rt_thread_t)tcb;
+    int i;
+    rt_base_t level = rt_hw_interrupt_disable();
+    for (i = 0; i < NCONN_SEM_SLOTS; i++) {
+        if (g_nconn_sem[i].tid == t) {
+            if (g_nconn_sem[i].sem != SYS_SEM_NULL)
+                rt_sem_delete((rt_sem_t)g_nconn_sem[i].sem);
+            g_nconn_sem[i].tid = RT_NULL;
+            g_nconn_sem[i].sem = SYS_SEM_NULL;
+        }
+    }
+    rt_hw_interrupt_enable(level);
+}

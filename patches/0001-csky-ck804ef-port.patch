@@ -1,0 +1,431 @@
+diff --git a/libcpu/c-sky/ck804ef/SConscript b/libcpu/c-sky/ck804ef/SConscript
+new file mode 100644
+index 00000000..610869db
+--- /dev/null
++++ b/libcpu/c-sky/ck804ef/SConscript
+@@ -0,0 +1,10 @@
++from building import *
++
++cwd   = GetCurrentDir()
++src   = Glob('*.c')
++src   += ['context_x804.S']
++CPPPATH = [cwd]
++
++group = DefineGroup('CPU', src, depend = [''], CPPPATH = CPPPATH)
++
++Return('group')
+diff --git a/libcpu/c-sky/ck804ef/context_x804.S b/libcpu/c-sky/ck804ef/context_x804.S
+new file mode 100644
+index 00000000..7333c36d
+--- /dev/null
++++ b/libcpu/c-sky/ck804ef/context_x804.S
+@@ -0,0 +1,292 @@
++/*
++ * Copyright (c) 2006-2021, RT-Thread Development Team
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ *
++ * Change Logs:
++ * Date           Author       Notes
++ * 2017-01-01     Urey      first version
++ * 2018-06-05     tanek     clean code
++ */
++
++.file     "startup.S"
++
++.extern SysTick_Handler
++.global  rt_thread_switch_interrupt_flag
++.global  rt_interrupt_from_thread
++.global  rt_interrupt_to_thread
++
++.text
++.align 2
++
++/*** 关闭中断 ***/
++/*
++ * rt_base_t rt_hw_interrupt_disable(void);
++ */
++.global rt_hw_interrupt_disable
++.type   rt_hw_interrupt_disable, %function
++rt_hw_interrupt_disable:
++mfcr    r0, CR<0,0>
++psrclr  ee,ie
++rts
++/*****************************/
++
++/*** 开启中断 ***/
++/*
++ * void rt_hw_interrupt_enable(rt_base_t psr);
++ */
++.global rt_hw_interrupt_enable
++.type   rt_hw_interrupt_enable, %function
++rt_hw_interrupt_enable:
++mtcr    r0, CR<0,0>
++rts
++/*****************************/
++
++
++/*** 第一次切换任务 ***/
++/*
++ * void rt_hw_context_switch_to(rt_uint32 to);
++ * R0 --> to
++ */
++.global rt_hw_context_switch_to
++.type rt_hw_context_switch_to, %function
++rt_hw_context_switch_to:
++psrclr  ee,ie
++
++lrw     r1, rt_interrupt_to_thread 
++st.w    r0, (r1,0)     
++
++/* set form thread = 0 */
++lrw     r1, rt_interrupt_from_thread
++lrw     r0, 0
++st.w    r0, (r1,0)
++
++lrw     r1, rt_thread_switch_interrupt_flag
++lrw     r0, 1
++st.w    r0, (r1,0)
++
++/* 初始化TSPEND */
++lrw     r0, 0xE000EC10 //设置最低的中断优先级
++lrw     r1, 0xff
++st.w    r1, (r0,0)
++
++lrw     r0, 0xE000EC0C //清除状态
++lrw     r1, 0
++st.w    r1, (r0,0)
++
++/*触发tspend中断*/
++lrw     r0, 0XE000EC08
++bgeni   r1, 0
++st.w    r1, (r0,0)
++
++/* boot trace: 't' switch_to done (tspend armed) */
++movi    r0, 116
++jbsr    bt_mark
++
++psrset  ee,ie
++
++mfcr   r0, CR<0,0>           /* psrset 后的 PSR：验证 ee/ie 真的置起来了 */
++jbsr   bt_hex
++movi   r0, 13
++jbsr   bt_mark
++movi   r0, 10
++jbsr   bt_mark
++
++rts
++/********************************************/
++
++/*** 在中断中需要切换上下文 ***
++/*
++ * void rt_hw_context_switch_interrupt(rt_uint32 from, rt_uint32 to);
++ * r0 --> from
++ * r1 --> to
++ */
++.global rt_hw_context_switch_interrupt
++.type   rt_hw_context_switch_interrupt, %function
++rt_hw_context_switch_interrupt:
++
++lrw   r2, rt_thread_switch_interrupt_flag
++ld.w  r3, (r2,0)
++bhz   r3, _to_thread1
++
++lrw   r3, 1
++st.w  r3, (r2,0)
++
++lrw   r2, rt_interrupt_from_thread     /* set rt_interrupt_from_thread */
++st.w  r0, (r2,0)
++
++_to_thread1:
++lrw   r2, rt_interrupt_to_thread       /* set rt_interrupt_to_thread */
++st.w  r1, (r2,0)
++
++lrw   r0, 0XE000EC08
++bgeni r1, 0
++st.w  r1, (r0,0)
++rts
++/*************************************************************/
++
++
++/*** 普通切换上下文 ***/
++/*
++ * void rt_hw_context_switch(rt_uint32 from, rt_uint32 to)
++ * r0 --> from
++ * r1 --> to
++ */
++.global rt_hw_context_switch
++.type   rt_hw_context_switch, %function
++rt_hw_context_switch:
++lrw   r2, rt_thread_switch_interrupt_flag
++ld.w  r3, (r2,0)
++bhz   r3, _to_thread2
++
++lrw   r3, 1
++st.w  r3, (r2,0)
++
++lrw   r2, rt_interrupt_from_thread     /* set rt_interrupt_from_thread */
++st.w  r0, (r2,0)
++
++_to_thread2:
++lrw   r2, rt_interrupt_to_thread       /* set rt_interrupt_to_thread */
++st.w  r1, (r2,0)
++
++lrw   r0, 0XE000EC08
++bgeni r1, 0
++st.w  r1, (r0,0)
++
++rts
++/******************************************************************/
++
++
++/* 2026-12-10：C 中断 handler 跳板——C 函数用 rts 返回不恢复 PSR
++ * （IE 永久关死 = tick 只来 1-2 拍的根因）。跳板：ipush 存被打断现场
++ * 的 r0-r3/r12/r13 → 调 C → ipop → rte（硬件自动从 EPSR 恢复原 PSR）。 */
++.global SysTick_Wrapper
++.type   SysTick_Wrapper, %function
++SysTick_Wrapper:
++    subi    sp, sp, 4
++    st.w    r15, (sp)          /* 存被打断线程的 lr——jbsr 会毁它，ipush 不含 r15 */
++    ipush
++    jbsr    SysTick_Handler
++    ipop
++    ld.w    r15, (sp)
++    addi    sp, sp, 4
++    rte
++
++.global tspend_handler
++.type   tspend_handler, %function
++/* 强符号：Nano 独占调度（wm_start 已劫持，FreeRTOS 调度器不启动，无冲突） */
++tspend_handler:
++psrclr ee,ie
++///压栈 R13-R12,R3-R0
++ipush
++
++lrw   r2, rt_thread_switch_interrupt_flag
++ld.w  r3, (r2,0)
++bez   r3, _enable_ie_ee
++
++lrw   r3, 0
++st.w  r3, (r2,0)
++
++///如果不存在from线程，则直接恢复to线程上下文
++lrw    r2, rt_interrupt_from_thread
++ld.w   r3, (r2,0)
++bez    r3, _to_thread3
++
++.extern bt_f_save
++.extern bt_f_restore
++
++///保存from线程上下文
++subi   sp, sp, 64
++fstms  fr0-fr15, (sp)
++
++/* flag: bt_f_save=2（纯汇编直写，禁调 C） */
++lrw    r12, bt_f_save
++movi   r1, 2
++st.w   r1, (r12,0)
++
++subi   sp, sp, 68
++stm    r15-r31,  (sp)
++
++/* flag: bt_f_save=3 */
++lrw    r12, bt_f_save
++movi   r1, 3
++st.w   r1, (r12,0)
++
++subi   sp, sp, 32
++stm    r4-r11,   (sp)
++subi   sp, sp, 8
++mfcr   r0, CR<4,0>
++mfcr   r1, CR<2,0> 
++stm    r0-r1,    (sp)
++///更新堆栈地址到thread->sp
++st.w   sp, (r3,0)
++
++/* flag: bt_f_save=4 */
++lrw    r12, bt_f_save
++movi   r1, 4
++st.w   r1, (r12,0)
++
++///恢复to线程上下文
++_to_thread3:
++lrw    r2, rt_interrupt_to_thread
++ld.w   r0,  (r2,0)
++ld.w   sp,  (r0,0)
++
++/* flag: bt_f_restore=1（r12/r1 空闲） */
++lrw    r12, bt_f_restore
++movi   r1, 1
++st.w   r1, (r12,0)
++
++ldm    r0-r1,   (sp)
++mtcr   r0,   CR<4,0>
++mtcr   r1,   CR<2,0>
++
++/* flag: bt_f_restore=2 */
++lrw    r12, bt_f_restore
++movi   r1, 2
++st.w   r1, (r12,0)
++
++addi   sp, sp, 8
++ldm    r4-r11,  (sp)
++
++/* flag: bt_f_restore=3 */
++lrw    r12, bt_f_restore
++movi   r1, 3
++st.w   r1, (r12,0)
++
++
++addi   sp, sp, 32
++ldm    r15-r31, (sp)
++
++/* flag: bt_f_restore=4 */
++lrw    r12, bt_f_restore
++movi   r1, 4
++st.w   r1, (r12,0)
++
++addi   sp, sp, 68
++fldms  fr0-fr15,(sp)
++
++/* flag: bt_f_restore=5 */
++lrw    r12, bt_f_restore
++movi   r1, 5
++st.w   r1, (r12,0)
++
++addi   sp, sp, 64
++
++///开启异常中断，设置PSR备份寄存器EPSR
++_enable_ie_ee:
++mfcr   r0, CR<2,0>
++bseti  r0, 6 
++bseti  r0, 8
++mtcr   r0, CR<2,0>
++
++
++//出栈 R0-R3,R12-R13
++ipop
++
++/* flag: bt_f_restore=6（ipop 完，rte 前最后一刻） */
++lrw    r12, bt_f_restore
++movi   r1, 6
++st.w   r1, (r12,0)
++
++rte
+\ No newline at end of file
+diff --git a/libcpu/c-sky/ck804ef/cpuport.c b/libcpu/c-sky/ck804ef/cpuport.c
+new file mode 100644
+index 00000000..3be07d00
+--- /dev/null
++++ b/libcpu/c-sky/ck804ef/cpuport.c
+@@ -0,0 +1,110 @@
++#include <rtthread.h>
++
++typedef struct stack_frame
++{
++	rt_uint32_t epc;
++	rt_uint32_t epsr;
++	rt_uint32_t r4;
++	rt_uint32_t r5;
++	rt_uint32_t r6;
++	rt_uint32_t r7;
++	rt_uint32_t r8;
++	rt_uint32_t r9;
++	rt_uint32_t r10;
++	rt_uint32_t r11;
++	
++	rt_uint32_t lr; //R15
++	rt_uint32_t r16;
++	rt_uint32_t r17;
++	rt_uint32_t r18;
++	rt_uint32_t r19;
++	rt_uint32_t r20;
++	rt_uint32_t r21;
++	rt_uint32_t r22;
++	rt_uint32_t r23;
++	rt_uint32_t r24;
++	rt_uint32_t r25;
++	rt_uint32_t r26;
++	rt_uint32_t r27;
++	rt_uint32_t r28;
++	rt_uint32_t r29;
++	rt_uint32_t r30;
++	rt_uint32_t r31;
++	 
++	rt_uint32_t fr0;
++	rt_uint32_t fr1;
++	rt_uint32_t fr2;
++	rt_uint32_t fr3;
++	rt_uint32_t fr4;
++	rt_uint32_t fr5;
++	rt_uint32_t fr6;
++	rt_uint32_t fr7;
++	rt_uint32_t fr8;
++	rt_uint32_t fr9;
++	rt_uint32_t fr10;
++	rt_uint32_t fr11;
++	rt_uint32_t fr12;
++	rt_uint32_t fr13;
++	rt_uint32_t fr14;
++	rt_uint32_t fr15;
++	
++	/* 2026-12-11 18:45 铁证修复：csKY ipush/ipop 从低地址往高恢复，最后
++	 * 恢复的是 r0（入口参数）——所以 r0 必须位于最高地址槽。原顺序
++	 * [r0..r3,r12,r13]（r0 在最低）导致 entry 收到的 r0 = struct 的 r13 槽
++	 * 初值 0x13131313（[G3] entry_r0=0x13131313 实测实锤；所有依赖 param
++	 * 的线程(wpa_supplicant_task 的 task_arg)全部腐烂 → sync sem 死等）。 */
++	rt_uint32_t r13;
++	rt_uint32_t r12;
++	rt_uint32_t r3;
++	rt_uint32_t r2;
++	rt_uint32_t r1;
++	rt_uint32_t r0;
++}stack_frame;
++
++rt_uint32_t get_stack_frame_size(void)
++{
++	return sizeof(stack_frame);
++}
++
++/* flag in interrupt handling */
++rt_uint32_t rt_interrupt_from_thread, rt_interrupt_to_thread;
++rt_uint32_t rt_thread_switch_interrupt_flag;
++/* exception hook */
++static rt_err_t (*rt_exception_hook)(void *context) = RT_NULL;
++
++rt_uint8_t *rt_hw_stack_init(void       *tentry,
++                             void       *parameter,
++                             rt_uint8_t *stack_addr,
++                             void       *texit)
++{
++    stack_frame *sf;
++    rt_uint8_t         *stk;
++    unsigned long       i;
++
++    stk  = stack_addr + sizeof(rt_uint32_t);
++    stk  = (rt_uint8_t *)RT_ALIGN_DOWN((rt_uint32_t)stk, 8);
++    stk -= sizeof(stack_frame);
++
++    sf = (stack_frame *)stk;
++
++    /* init all register */
++    for (i = 0; i < sizeof(stack_frame) / sizeof(rt_uint32_t); i ++)
++    {
++        ((rt_uint32_t *)sf)[i] = 0xdeadbeef;
++    }
++
++    sf->r0  = (unsigned long)parameter; /* r0 : argument */
++    sf->r1  = 0x01010101L;                        /* r1 */
++    sf->r2  = 0x02020202L;                        /* r2 */
++    sf->r3  = 0x03030303L;                        /* r3 */
++    sf->r12 = 0x12121212L;                        /* r12 */
++	sf->r13 = 0x13131313L;                        /* r12 */
++    sf->lr  = (rt_uint32_t)texit;                 /* lr */
++    sf->epc = (rt_uint32_t)tentry;                /* entry point, pc */
++    /* PSR 对齐 FreeRTOS port.c 的 0x80000340（含 bit9 MM 位）——
++     * W800 实测 0x140（无 MM）切换后系统锁死（2026-12-09） */
++    sf->epsr = 0x80000340L;                       /* PSR */
++
++    /* return task's current stack address */
++    return stk;
++}

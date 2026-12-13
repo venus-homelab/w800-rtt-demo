@@ -1,0 +1,608 @@
+/* wm_drv_ops_hash_fix.c —— G-33：wm_drv_ops_hash.c 的 patch 版（符号获胜替换 libdriver.a 成员）
+ *
+ * 背景（2026-12-12 connect 卡死终局战）：G-31 修好扫描定时器后，connect 一路推到
+ * 关联阶段，AP 回 deauth reason=2，日志铁证：
+ *   [E] drv_hash: wm_w800_drv_sha1_update@366
+ * 静态解剖链：
+ *   1. libwpas.a 的 sha1_vector 反汇编 = 传【未初始化栈 ctx】（subi r14,100 后无 memset），
+ *      start 断言只查 dev->drv（353 行），update/final 断言才查 ctx->alg==SHA1（366/375 行）；
+ *   2. 官方 FreeRTOS 构建里同一栈位的垃圾恰好是 1（此前同深度 wm_hal_hash_start 写过），
+ *      我们的 RTT 线程栈历史不同 → alg 垃圾 ≠1 → PMK 派生失败 → 4-way 必败；
+ *   3. 另一可能：dev->drv 在 start 与 update 之间被清（UAF/复用）—— forensic print 一次定案。
+ * 修法（行为对齐官方意图，header 明示 "ctx must be allocated externally"，官方假定了
+ * 调用方初始化 alg——按官方语义在 start 里补初始化是最稳的修法）：
+ *   A. sha1_start/md5_start：先 memset(ctx)+alg，再做原断言（治未初始化栈 ctx）
+ *   B. update/final 断言失败时打印完整现场（device/drv/state/ctx/alg/原始字）
+ * 其余与官方逐行一致。 */
+#include <string.h>
+#include "wmsdk_config.h"
+#include "wm_types.h"
+#include "wm_error.h"
+#include "wm_osal.h"
+#include "wm_drv_rcc.h"
+#include "wm_drv_hash.h"        /* 官方构建里本文件被 wm_drv_hash.c #include，typedef 由此来 */
+#include "wm_dt_hw.h"           /* wm_dt_hw_hash_t（官方由 dt 配置头提供） */
+#include "wm_list.h"            /* struct dl_list（dt 链表节点类型） */
+
+#include "wm_hal_hash.h"
+
+#define LOG_TAG "drv_hash"
+#include "wm_log.h"
+
+/* G-33 取证打印（直出，不受 log 级别门控） */
+extern int wm_printf_direct(const char *fmt, ...);
+
+/* G-33v2 forensic：失败瞬间的现场存档（g8watch/事后可再打印） */
+volatile void *g_hfix_dev;
+volatile void *g_hfix_drv;
+volatile int   g_hfix_state;
+volatile void *g_hfix_ctx;
+volatile int   g_hfix_alg;
+volatile unsigned int g_hfix_devraw[6];
+volatile unsigned int g_hfix_in, g_hfix_len;
+volatile unsigned int g_hfix_cnt;
+
+/* 官方这些宏定义在 wm_drv_hash.c（本文件在官方构建里被它 #include）——独立编译需自带 */
+#define WM_DRV_HASH_TRACE_FAIL()   wm_log_error("%s@%d", __func__, __LINE__)
+#define WM_DRV_LOG_WARN()          wm_log_warn("%s@%d", __func__, __LINE__)
+#define WM_DRV_HASH_ASSERT_PARAM(p) \
+    if (!(p)) {                     \
+        WM_DRV_HASH_TRACE_FAIL();   \
+        return WM_ERR_INVALID_PARAM;\
+    }
+#define WM_DRV_HASH_ASSERT_PARAM_RET(p, r) \
+    if (!(p)) {                            \
+        WM_DRV_HASH_TRACE_FAIL();          \
+        return (r);                        \
+    }
+
+typedef struct {
+    int (*init)(wm_device_t *dev);
+    int (*deinit)(wm_device_t *dev);
+    int (*md5_start)(wm_device_t *dev, wm_drv_hash_cfg_t *ctx);
+    int (*md5_update)(wm_device_t *dev, wm_drv_hash_cfg_t *ctx, const unsigned char *in, uint32_t len);
+    int (*md5_final)(wm_device_t *dev, wm_drv_hash_cfg_t *ctx, unsigned char *out);
+    int (*sha1_start)(wm_device_t *dev, wm_drv_hash_cfg_t *ctx);
+    int (*sha1_update)(wm_device_t *dev, wm_drv_hash_cfg_t *ctx, const unsigned char *in, uint32_t len);
+    int (*sha1_final)(wm_device_t *dev, wm_drv_hash_cfg_t *ctx, unsigned char *out);
+} wm_drv_hash_ops_t;
+
+typedef struct {
+    wm_hal_hash_dev_t hal_dev;
+    wm_os_mutex_t *mutex;
+    wm_device_t *clock_dev;
+} wm_drv_hash_data_t;
+
+typedef struct {
+    char *name;
+    wm_dt_hw_hash_t *hw;
+    wm_drv_hash_ops_t *ops;
+    wm_drv_hash_data_t *drv;
+    wm_device_status_t state;
+    void *priv;
+} wm_dt_hash_dev_t;
+
+/* 失败瞬间：当前 SP + 失败调用链栈帧（sha1_vector 的 saved r4-r9/r15+返回地址在内）
+ * + 落档。注意：mutex 调用不能进临界区（G-34 教训：_rt_mutex_take 断言炸现场），
+ * 故只包裸打印。 */
+static void hfix_forensic(wm_device_t *device, wm_drv_hash_cfg_t *ctx,
+                          const unsigned char *in, uint32_t len)
+{
+    volatile uint32_t *p = (volatile uint32_t *)device;
+    unsigned int sp = (unsigned int)(uintptr_t)&p;   /* 局部变量地址 ≈ 当前 SP */
+    volatile unsigned int *q = (volatile unsigned int *)sp;
+    int i;
+
+    g_hfix_dev    = device;
+    g_hfix_drv    = device->drv;
+    g_hfix_state  = (int)((wm_dt_hash_dev_t *)device)->state;
+    g_hfix_ctx    = ctx;
+    g_hfix_alg    = ctx ? ctx->alg : -1;
+    for (i = 0; i < 6; i++) g_hfix_devraw[i] = p[i];
+    g_hfix_in     = (unsigned int)(uintptr_t)in;
+    g_hfix_len    = len;
+    g_hfix_cnt++;
+
+    wm_os_internal_set_critical();
+    wm_printf_direct("[hfix!] cnt=%u dev=%p drv=%p state=%d ctx=%p alg=%d in=%p len=%u\r\n",
+                     g_hfix_cnt, device, device->drv, g_hfix_state,
+                     ctx, g_hfix_alg, in, len);
+    wm_printf_direct("[hfix!] devraw %08x %08x %08x %08x %08x %08x\r\n",
+                     p[0], p[1], p[2], p[3], p[4], p[5]);
+    /* 当前 SP + 向上 32 字：失败调用链的保存寄存器/返回地址 */
+    wm_printf_direct("[hfix!] sp=%p\r\n", sp);
+    for (i = 0; i < 32; i += 4) {
+        wm_printf_direct("[hfix!] s+%02x: %08x %08x %08x %08x\r\n", i * 4,
+                         q[i], q[i + 1], q[i + 2], q[i + 3]);
+    }
+    wm_os_internal_release_critical();
+}
+
+
+wm_os_mutex_t *mutex_for_gpsec = NULL;
+wm_os_status_t wm_drv_creat_gpsec_mutex(void)
+{
+    if (mutex_for_gpsec == NULL) {
+        return wm_os_internal_mutex_create(&mutex_for_gpsec);
+    }
+    return WM_OS_STATUS_SUCCESS;
+}
+wm_os_status_t wm_drv_acquire_gpsec_mutex(uint32_t wait_time)
+{
+    if (mutex_for_gpsec == NULL) {
+        return WM_OS_STATUS_SUCCESS;
+    }
+    return wm_os_internal_mutex_acquire(mutex_for_gpsec, wait_time);
+}
+
+wm_os_status_t wm_drv_release_gpsec_mutex(void)
+{
+    if (mutex_for_gpsec == NULL) {
+        return WM_OS_STATUS_SUCCESS;
+    }
+    return wm_os_internal_mutex_release(mutex_for_gpsec);
+}
+
+static int wm_w800_drv_hash_init(wm_device_t *device)
+{
+    wm_dt_hash_dev_t *dev       = (wm_dt_hash_dev_t *)device;
+    wm_drv_hash_data_t *drv_dev = NULL;
+    wm_hal_hash_dev_t *hal_dev  = NULL;
+
+    if (dev->state == WM_DEV_ST_INITED) {
+        return WM_ERR_ALREADY_INITED;
+    }
+    if (dev->state == WM_DEV_ST_INITING) {
+        WM_DRV_HASH_TRACE_FAIL();
+        return WM_ERR_BUSY;
+    }
+    dev->state = WM_DEV_ST_INITING;
+
+    if (wm_drv_creat_gpsec_mutex() != WM_OS_STATUS_SUCCESS) {
+        WM_DRV_HASH_TRACE_FAIL();
+        return WM_ERR_FAILED;
+    }
+
+    drv_dev = (wm_drv_hash_data_t *)dev->drv;
+    if (drv_dev == NULL) {
+        drv_dev = calloc(1, sizeof(wm_drv_hash_data_t));
+        if (!drv_dev) {
+            WM_DRV_HASH_TRACE_FAIL();
+            dev->state = WM_DEV_ST_UNINIT;
+            return WM_ERR_NO_MEM;
+        }
+    }
+
+    if ((drv_dev->clock_dev = wm_dt_get_device_by_name(dev->hw->rcc_device_name)) == NULL) {
+        free(drv_dev);
+        drv_dev = NULL;
+        WM_DRV_HASH_TRACE_FAIL();
+        dev->state = WM_DEV_ST_UNINIT;
+        return WM_ERR_FAILED;
+    }
+
+    hal_dev            = &(drv_dev->hal_dev);
+    hal_dev->gpsec_reg = (wm_gpsec_reg_t *)(dev->hw->reg_base);
+
+    dev->drv = drv_dev;
+    dev->state = WM_DEV_ST_INITED;
+
+    return WM_ERR_SUCCESS;
+}
+
+static int wm_w800_drv_hash_deinit(wm_device_t *device)
+{
+    wm_dt_hash_dev_t *dev = (wm_dt_hash_dev_t *)device;
+
+    if (dev->state == WM_DEV_ST_UNINIT || dev->drv == NULL) {
+        WM_DRV_LOG_WARN();
+        return WM_ERR_NO_INITED;
+    }
+
+    wm_drv_clock_disable(dev->drv->clock_dev, WM_RCC_GPSEC_GATE_EN);
+
+    free(dev->drv);
+    dev->drv = NULL;
+    dev->state = WM_DEV_ST_UNINIT;
+
+    return WM_ERR_SUCCESS;
+}
+
+static int wm_w800_drv_hash_update(wm_device_t *device, wm_drv_hash_cfg_t *hash_cfg, const unsigned char *buf, uint32_t len)
+{
+    wm_dt_hash_dev_t *dev      = (wm_dt_hash_dev_t *)(device);
+    wm_hal_hash_dev_t *hal_dev = &dev->drv->hal_dev;
+    uint32_t n;
+
+    if (wm_drv_acquire_gpsec_mutex(WM_OS_WAIT_TIME_MAX) != WM_OS_STATUS_SUCCESS) {
+        WM_DRV_HASH_TRACE_FAIL();
+        return WM_ERR_FAILED;
+    }
+
+    while (len > 0) {
+        n = min(len, (WM_HAL_HASH_BLOCK_BYTES - hash_cfg->curlen));
+        memcpy(hash_cfg->buf + hash_cfg->curlen, buf, (size_t)n);
+        hash_cfg->curlen += n;
+        buf += n;
+        len -= n;
+
+        if (hash_cfg->curlen == WM_HAL_HASH_BLOCK_BYTES) {
+            if (wm_hal_hash_compress(hal_dev, hash_cfg) != WM_ERR_SUCCESS) {
+                WM_DRV_HASH_TRACE_FAIL();
+                return WM_ERR_TIMEOUT;
+            }
+#ifdef HAVE_NATIVE_INT64
+            hash_cfg->length += 512;
+#else
+            n = (hash_cfg->lengthLo + 512) & 0xFFFFFFFFL;
+            if (n < hash_cfg->lengthLo) {
+                hash_cfg->lengthHi++;
+            }
+            hash_cfg->lengthLo = n;
+#endif
+            hash_cfg->curlen = 0;
+        }
+    }
+
+    if (wm_drv_release_gpsec_mutex() != WM_OS_STATUS_SUCCESS) {
+        WM_DRV_HASH_TRACE_FAIL();
+        return WM_ERR_FAILED;
+    }
+
+    return WM_ERR_SUCCESS;
+}
+
+static int wm_w800_drv_hash_final(wm_device_t *device, wm_drv_hash_cfg_t *hash_cfg, unsigned char *out)
+{
+    wm_dt_hash_dev_t *dev      = (wm_dt_hash_dev_t *)(device);
+    wm_hal_hash_dev_t *hal_dev = &dev->drv->hal_dev;
+
+    int32_t i;
+#ifndef HAVE_NATIVE_INT64
+    uint32_t n;
+#endif
+    if (hash_cfg->curlen >= sizeof(hash_cfg->buf) || out == NULL) {
+        WM_DRV_HASH_TRACE_FAIL();
+        return WM_ERR_INVALID_PARAM;
+    }
+
+#ifdef HAVE_NATIVE_INT64
+    hash_cfg->length += hash_cfg->curlen << 3;
+#else
+    n = (hash_cfg->lengthLo + (hash_cfg->curlen << 3)) & 0xFFFFFFFFL;
+    if (n < hash_cfg->lengthLo) {
+        hash_cfg->lengthHi++;
+    }
+    hash_cfg->lengthHi += (hash_cfg->curlen >> 29);
+    hash_cfg->lengthLo = n;
+#endif
+
+    hash_cfg->buf[hash_cfg->curlen++] = (unsigned char)0x80;
+
+    if (wm_drv_acquire_gpsec_mutex(WM_OS_WAIT_TIME_MAX) != WM_OS_STATUS_SUCCESS) {
+        WM_DRV_HASH_TRACE_FAIL();
+        return WM_ERR_FAILED;
+    }
+
+    if (hash_cfg->curlen > 56) {
+        while (hash_cfg->curlen < 64) {
+            hash_cfg->buf[hash_cfg->curlen++] = 0;
+        }
+        wm_hal_hash_compress(hal_dev, hash_cfg);
+        hash_cfg->curlen = 0;
+    }
+
+    while (hash_cfg->curlen < 56) {
+        hash_cfg->buf[hash_cfg->curlen++] = 0;
+    }
+
+#ifdef HAVE_NATIVE_INT64
+    if (hash_cfg->alg == WM_HASH_ALG_SHA1) {
+        STORE64H(hash_cfg->length, hash_cfg->buf + 56);
+    } else {
+        STORE64L(hash_cfg->length, hash_cfg->buf + 56);
+    }
+#else
+    if (hash_cfg->alg == WM_HASH_ALG_SHA1) {
+        STORE32H(hash_cfg->lengthHi, hash_cfg->buf + 56);
+        STORE32H(hash_cfg->lengthLo, hash_cfg->buf + 60);
+    } else {
+        STORE32L(hash_cfg->lengthLo, hash_cfg->buf + 56);
+        STORE32L(hash_cfg->lengthHi, hash_cfg->buf + 60);
+    }
+#endif
+    wm_hal_hash_compress(hal_dev, hash_cfg);
+
+    if (wm_drv_release_gpsec_mutex() != WM_OS_STATUS_SUCCESS) {
+        WM_DRV_HASH_TRACE_FAIL();
+        return WM_ERR_FAILED;
+    }
+
+    for (i = 0; i < HASH_DIGEST_LENGTH(hash_cfg->alg); i++) {
+        if (hash_cfg->alg == WM_HASH_ALG_SHA1) {
+            STORE32H(hash_cfg->state[i], out + (4 * i));
+        } else {
+            STORE32L(hash_cfg->state[i], out + (4 * i));
+        }
+    }
+
+    return WM_ERR_SUCCESS;
+}
+
+/* ===== G-36：软件 SHA1（API 层直走，绕开硬件 ctx 踩栈问题） =====
+ * G-35 实锤：libwpas.a sha1_vector 的 r14 在调用中被踩成 0x6（中断/调度现场
+ * 写坏保存寄存器槽），硬件路径拿到野 ctx 必炸。软件路径用自己的每调用静态
+ * 上下文，与调用方 ctx 指针无关——PBKDF2/HMAC 的 start→update*→final 全在
+ * 单次 sha1_vector 调用内、wpa 单线程，语义正确。 */
+static struct {
+    uint32_t state[5];
+    uint32_t lengthHi, lengthLo;
+    uint32_t curlen;
+    uint8_t  buf[64];
+} sw_sha1;
+
+#define ROL32(x, n) (((x) << (n)) | ((x) >> (32 - (n))))
+
+static void sw_sha1_compress(uint32_t state[5], const uint8_t data[64])
+{
+    uint32_t a, b, c, d, e, w[80];
+    int i;
+    for (i = 0; i < 16; i++)
+        w[i] = ((uint32_t)data[i * 4] << 24) | ((uint32_t)data[i * 4 + 1] << 16) |
+               ((uint32_t)data[i * 4 + 2] << 8) | (uint32_t)data[i * 4 + 3];
+    for (i = 16; i < 80; i++)
+        w[i] = ROL32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    a = state[0]; b = state[1]; c = state[2]; d = state[3]; e = state[4];
+    for (i = 0; i < 80; i++) {
+        uint32_t f, k;
+        if (i < 20)      { f = (b & c) | ((~b) & d);          k = 0x5A827999UL; }
+        else if (i < 40) { f = b ^ c ^ d;                     k = 0x6ED9EBA1UL; }
+        else if (i < 60) { f = (b & c) | (b & d) | (c & d);   k = 0x8F1BBCDCUL; }
+        else             { f = b ^ c ^ d;                     k = 0xCA62C1D6UL; }
+        uint32_t t = ROL32(a, 5) + f + e + k + w[i];
+        e = d; d = c; c = ROL32(b, 30); b = a; a = t;
+    }
+    state[0] += a; state[1] += b; state[2] += c; state[3] += d; state[4] += e;
+}
+
+int wm_w800_drv_md5_start(wm_device_t *device, wm_drv_hash_cfg_t *ctx)
+{
+    wm_dt_hash_dev_t *dev      = (wm_dt_hash_dev_t *)device;
+    wm_hal_hash_dev_t *hal_dev = NULL;
+
+    /* G-33：防御性初始化调用方 ctx（blob 传未初始化栈），再走原断言路径 */
+    if (ctx) {
+        memset(ctx, 0, sizeof(*ctx));
+        ctx->alg = WM_HASH_ALG_MD5;
+    }
+
+    WM_DRV_HASH_ASSERT_PARAM(dev->drv);
+
+    wm_drv_clock_enable(dev->drv->clock_dev, WM_RCC_GPSEC_GATE_EN);
+
+    hal_dev = &(dev->drv->hal_dev);
+    return wm_hal_hash_start(hal_dev, (wm_hal_hash_cfg_t *)ctx, WM_HASH_ALG_MD5);
+}
+
+int wm_w800_drv_md5_update(wm_device_t *device, wm_drv_hash_cfg_t *ctx, const unsigned char *in, uint32_t len)
+{
+    WM_DRV_HASH_ASSERT_PARAM(device->drv && (ctx->alg == WM_HASH_ALG_MD5));
+
+    return wm_w800_drv_hash_update(device, ctx, in, len);
+}
+
+int wm_w800_drv_md5_final(wm_device_t *device, wm_drv_hash_cfg_t *ctx, unsigned char *out)
+{
+    WM_DRV_HASH_ASSERT_PARAM(device->drv && (ctx->alg == WM_HASH_ALG_MD5));
+
+    return wm_w800_drv_hash_final(device, ctx, out);
+}
+
+int wm_w800_drv_sha1_start(wm_device_t *device, wm_drv_hash_cfg_t *ctx)
+{
+    wm_dt_hash_dev_t *dev      = (wm_dt_hash_dev_t *)device;
+    wm_hal_hash_dev_t *hal_dev = NULL;
+
+    /* G-33：防御性初始化调用方 ctx（libwpas.a sha1_vector 传未初始化栈——官方
+     * FreeRTOS 栈垃圾恰为 1 才蒙混过关；RTT 栈历史不同必炸 @366）。
+     * G-35：ctx 野指针门控——G-34 实锤 start/update 收到 ctx=0x6，无门控的
+     * memset 会野写 0x6 地址 100 字节；只对合法 RAM 指针初始化。 */
+    {
+        unsigned int cv = (unsigned int)(uintptr_t)ctx;
+        if (cv >= 0x20000000u && cv < 0x20050000u) {
+            memset(ctx, 0, sizeof(*ctx));
+            ctx->alg = WM_HASH_ALG_SHA1;
+        } else {
+            wm_printf_direct("[hfix] sha1_start BAD ctx=%p (skip init)\r\n", ctx);
+        }
+    }
+
+    WM_DRV_HASH_ASSERT_PARAM(dev->drv);
+    if (!dev->drv) {
+        wm_printf_direct("[hfix] sha1_start drv=NULL dev=%p state=%d\r\n", device, (int)dev->state);
+    }
+
+    wm_drv_clock_enable(dev->drv->clock_dev, WM_RCC_GPSEC_GATE_EN);
+
+    hal_dev = &(dev->drv->hal_dev);
+    return wm_hal_hash_start(hal_dev, (wm_hal_hash_cfg_t *)ctx, WM_HASH_ALG_SHA1);
+}
+
+int wm_w800_drv_sha1_update(wm_device_t *device, wm_drv_hash_cfg_t *ctx, const unsigned char *in, uint32_t len)
+{
+    if (!(device->drv && (ctx->alg == WM_HASH_ALG_SHA1))) {
+        hfix_forensic(device, ctx, in, len);
+        WM_DRV_HASH_TRACE_FAIL();
+        return WM_ERR_INVALID_PARAM;
+    }
+
+    return wm_w800_drv_hash_update(device, ctx, in, len);
+}
+
+int wm_w800_drv_sha1_final(wm_device_t *device, wm_drv_hash_cfg_t *ctx, unsigned char *out)
+{
+    if (!(device->drv && (ctx->alg == WM_HASH_ALG_SHA1))) {
+        hfix_forensic(device, ctx, NULL, 0);
+        WM_DRV_HASH_TRACE_FAIL();
+        return WM_ERR_INVALID_PARAM;
+    }
+
+    return wm_w800_drv_hash_final(device, ctx, out);
+}
+
+/* HASH driver operations */
+const wm_drv_hash_ops_t wm_drv_hash_ops = {
+    .init        = wm_w800_drv_hash_init,
+    .deinit      = wm_w800_drv_hash_deinit,
+    .md5_start   = wm_w800_drv_md5_start,
+    .md5_update  = wm_w800_drv_md5_update,
+    .md5_final   = wm_w800_drv_md5_final,
+    .sha1_start  = wm_w800_drv_sha1_start,
+    .sha1_update = wm_w800_drv_sha1_update,
+    .sha1_final  = wm_w800_drv_sha1_final,
+};
+/* ===== API 层（原 wm_drv_hash.c 逐行搬入，使 libdriver.a 的 wm_drv_hash.c.obj
+ * 不再被拉入——它文本 include 了官方版 ops，符号会与本文件冲突） ===== */
+wm_device_t *wm_drv_hash_init(const char *dev_name)
+{
+    int ret          = WM_ERR_SUCCESS;
+    wm_device_t *dev = wm_dt_get_device_by_name(dev_name);
+    WM_DRV_HASH_ASSERT_PARAM_RET(dev, NULL);
+    ret = ((wm_drv_hash_ops_t *)dev->ops)->init(dev);
+    return (ret == WM_ERR_ALREADY_INITED || ret == WM_ERR_SUCCESS ? dev : NULL);
+}
+
+int wm_drv_hash_deinit(wm_device_t *dev)
+{
+    WM_DRV_HASH_ASSERT_PARAM(dev);
+    return ((wm_drv_hash_ops_t *)dev->ops)->deinit(dev);
+}
+
+int wm_drv_md5_start(wm_device_t *dev, wm_drv_hash_cfg_t *ctx)
+{
+    WM_DRV_HASH_ASSERT_PARAM(dev && ctx);
+    return ((wm_drv_hash_ops_t *)dev->ops)->md5_start(dev, ctx);
+}
+
+int wm_drv_md5_update(wm_device_t *dev, wm_drv_hash_cfg_t *ctx, const unsigned char *in, uint32_t len)
+{
+    WM_DRV_HASH_ASSERT_PARAM(dev && ctx && in && len > 0);
+    return ((wm_drv_hash_ops_t *)dev->ops)->md5_update(dev, ctx, in, len);
+}
+
+int wm_drv_md5_final(wm_device_t *dev, wm_drv_hash_cfg_t *ctx, unsigned char *out)
+{
+    WM_DRV_HASH_ASSERT_PARAM(dev && ctx && out);
+    return ((wm_drv_hash_ops_t *)dev->ops)->md5_final(dev, ctx, out);
+}
+
+int wm_drv_md5(const void *in_buf, unsigned int in_len, void *md5_hash)
+{
+    wm_device_t *dev;
+    wm_drv_hash_cfg_t ctx;
+    int ret = WM_ERR_SUCCESS;
+
+    dev = wm_drv_hash_init("hash");
+    if (dev == NULL) {
+        WM_DRV_HASH_TRACE_FAIL();
+        return WM_ERR_FAILED;
+    }
+
+    ret = wm_drv_md5_start(dev, &ctx);
+    if (ret != WM_ERR_SUCCESS) {
+        return ret;
+    }
+    ret = wm_drv_md5_update(dev, &ctx, in_buf, in_len);
+    if (ret != WM_ERR_SUCCESS) {
+        return ret;
+    }
+    ret = wm_drv_md5_final(dev, &ctx, md5_hash);
+    if (ret != WM_ERR_SUCCESS) {
+        return ret;
+    }
+    /* disable cryp clock */
+    wm_drv_clock_disable(wm_dt_get_device_by_name("rcc"), WM_RCC_GPSEC_GATE_EN);
+    return WM_ERR_SUCCESS;
+}
+
+int wm_drv_sha1_start(wm_device_t *dev, wm_drv_hash_cfg_t *ctx)
+{
+    WM_DRV_HASH_ASSERT_PARAM(dev && ctx);
+    /* G-36：软件 SHA1（调用方 ctx 即使是野指针也不影响——用自己的静态上下文） */
+    sw_sha1.state[0] = 0x67452301UL; sw_sha1.state[1] = 0xEFCDAB89UL;
+    sw_sha1.state[2] = 0x98BADCFEUL; sw_sha1.state[3] = 0x10325476UL;
+    sw_sha1.state[4] = 0xC3D2E1F0UL;
+    sw_sha1.lengthHi = sw_sha1.lengthLo = sw_sha1.curlen = 0;
+    /* 调用方 ctx 合法时同步初始化（保持对硬编码假设者的兼容） */
+    {
+        unsigned int cv = (unsigned int)(uintptr_t)ctx;
+        if (cv >= 0x20000000u && cv < 0x20050000u) {
+            memset(ctx, 0, sizeof(*ctx));
+            ctx->alg = WM_HASH_ALG_SHA1;
+        }
+    }
+    return WM_ERR_SUCCESS;
+}
+
+int wm_drv_sha1_update(wm_device_t *dev, wm_drv_hash_cfg_t *ctx, const unsigned char *in, uint32_t len)
+{
+    WM_DRV_HASH_ASSERT_PARAM(dev && ctx && in && len > 0);
+    while (len > 0) {
+        uint32_t n = len < (64u - sw_sha1.curlen) ? len : (64u - sw_sha1.curlen);
+        memcpy(sw_sha1.buf + sw_sha1.curlen, in, n);
+        sw_sha1.curlen += n;
+        in += n;
+        len -= n;
+        if (sw_sha1.curlen == 64u) {
+            /* G-45(修): 每压缩一个 64B 块 = 512 比特——官方
+             * wm_w800_drv_hash_update 的 length+=512 语义。G-36 版漏了这步
+             * → ≥64B 消息(HMAC 内/外层=64+64B, PBKDF2 全部)的 padding 长度
+             * 字段错 → digest 全错 → PMK 错 → AP 4-way MIC 校验败 →
+             * deauth reason=2(G-36 起就一直卡在 AP 层的真因!)。 */
+            uint32_t t = (sw_sha1.lengthLo + 512u) & 0xFFFFFFFFUL;
+            if (t < sw_sha1.lengthLo) sw_sha1.lengthHi++;
+            sw_sha1.lengthLo = t;
+            sw_sha1_compress(sw_sha1.state, sw_sha1.buf);
+            sw_sha1.curlen = 0;
+        }
+    }
+    return WM_ERR_SUCCESS;
+}
+
+int wm_drv_sha1_final(wm_device_t *dev, wm_drv_hash_cfg_t *ctx, unsigned char *out)
+{
+    uint32_t n;
+    int i;
+    WM_DRV_HASH_ASSERT_PARAM(dev && ctx && out);
+    /*  bit length 累加（对齐官方 final：curlen<<3） */
+    n = (sw_sha1.lengthLo + (sw_sha1.curlen << 3)) & 0xFFFFFFFFUL;
+    if (n < sw_sha1.lengthLo) sw_sha1.lengthHi++;
+    sw_sha1.lengthHi += (sw_sha1.curlen >> 29);
+    sw_sha1.lengthLo = n;
+    /* append 0x80 + zero pad */
+    sw_sha1.buf[sw_sha1.curlen++] = 0x80;
+    if (sw_sha1.curlen > 56) {
+        while (sw_sha1.curlen < 64) sw_sha1.buf[sw_sha1.curlen++] = 0;
+        sw_sha1_compress(sw_sha1.state, sw_sha1.buf);
+        sw_sha1.curlen = 0;
+    }
+    while (sw_sha1.curlen < 56) sw_sha1.buf[sw_sha1.curlen++] = 0;
+    /* length big-endian at buf+56（SHA1 语义，对齐官方 STORE32H 分支） */
+    sw_sha1.buf[56] = (uint8_t)(sw_sha1.lengthHi >> 24);
+    sw_sha1.buf[57] = (uint8_t)(sw_sha1.lengthHi >> 16);
+    sw_sha1.buf[58] = (uint8_t)(sw_sha1.lengthHi >> 8);
+    sw_sha1.buf[59] = (uint8_t)(sw_sha1.lengthHi);
+    sw_sha1.buf[60] = (uint8_t)(sw_sha1.lengthLo >> 24);
+    sw_sha1.buf[61] = (uint8_t)(sw_sha1.lengthLo >> 16);
+    sw_sha1.buf[62] = (uint8_t)(sw_sha1.lengthLo >> 8);
+    sw_sha1.buf[63] = (uint8_t)(sw_sha1.lengthLo);
+    sw_sha1_compress(sw_sha1.state, sw_sha1.buf);
+    /* big-endian 输出 20 字节 */
+    for (i = 0; i < 5; i++) {
+        out[i * 4]     = (uint8_t)(sw_sha1.state[i] >> 24);
+        out[i * 4 + 1] = (uint8_t)(sw_sha1.state[i] >> 16);
+        out[i * 4 + 2] = (uint8_t)(sw_sha1.state[i] >> 8);
+        out[i * 4 + 3] = (uint8_t)(sw_sha1.state[i]);
+    }
+    return WM_ERR_SUCCESS;
+}

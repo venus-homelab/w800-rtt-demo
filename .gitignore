@@ -1,0 +1,22 @@
+# RT-Thread 官方源码不进本仓库：vendor/rt-thread 由 scripts/bootstrap-vendor.sh
+# 从 upstream pinned commit + patches/ 重建
+/vendor/
+
+# 构建产物
+build/
+*.o
+*.a
+*.elf
+*.bin
+*.fls
+*.img
+*.map
+*.sconsign.dblite
+__pycache__/
+compile_commands.json
+
+# IDE 工程文件（本地工具）
+project.cdkproj
+.vscode/
+.idea/
+*.cdkproj

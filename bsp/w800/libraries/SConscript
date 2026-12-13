@@ -1,0 +1,19 @@
+from building import *
+
+cwd = GetCurrentDir()
+
+src = Split("""
+startup_gcc.S
+cpu_init.c
+board.c
+drv_uart.c
+isr.c
+boot_trace.c
+wm_flash_min.c
+""")
+
+path = [cwd, cwd + '/include']
+
+group = DefineGroup('Libraries', src, depend = [''], CPPPATH = path)
+
+Return('group')

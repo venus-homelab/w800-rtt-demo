@@ -1,0 +1,18 @@
+# 构建产物
+*.elf
+*.bin
+*.fls
+*.img
+*.map
+*.o
+*.a
+build/
+.sconsign.dblite
+__pycache__/
+
+# IDE 工程文件
+project.cdkproj
+.vscode/
+compile_commands.json
+
+# 说明：.config 与 rtconfig.h 是跟踪的（保证 clone 后无需 kconfiglib 即可编译）
