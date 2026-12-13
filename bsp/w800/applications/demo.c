@@ -1,14 +1,17 @@
 /*
- * W800 RT-Thread demo —— 板载 LED 闪烁 + 心跳 + msh 命令
+ * demo.c —— W800 RT-Thread demo 的入口（RT_USING_USER_MAIN 的 main()）
  *
  * 硬件：Neptune HH-SLNPT10x（WinnerMicro W800 / CK804EF）
  *   LED      : PB8，低电平点亮
- *   console  : UART0，115200 8N1（bootloader 已配好）
+ *   console  : UART0，115200 8N1（bootloader 已配好，libraries/drv_uart.c）
  *
  * 功能：
  *   - led 线程：500ms 翻转 PB8
  *   - heartbeat 线程：每 2s 打印运行时间
  *   - msh 命令：demo_ver / led_on / led_off / led_toggle
+ *
+ * 历史：迁出前的 applications/main.c 是没跑通的 Phase1 led/ota 探针版
+ * （链接缺 phase2 符号），已备份到 legacy/main.c，不参与编译。
  */
 #include <rtthread.h>
 #include <finsh.h>

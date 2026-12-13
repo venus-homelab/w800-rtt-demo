@@ -6,7 +6,8 @@ WinnerMicro W800（HH-SLNPT10x / CK804EF 核）的 RT-Thread BSP，含一个可�
 
 | 路径 | 内容 |
 | ---- | ---- |
-| `applications/main.c` | demo：PB8 LED 闪烁、心跳打印、msh 命令 |
+| `applications/demo.c` | demo 入口（`main()`）：PB8 LED 闪烁、心跳打印、msh 命令 |
+| `applications/legacy/main.c` | 迁出时的旧 main.c（Phase1 led/ota 探针版，没跑通），仅留档、不编译 |
 | `libraries/` | 板级代码：启动、中断、CORET tick、UART0 驱动、裸 UART 打点、flash |
 | `phase2/` | 联调期沉淀的 WiFi/lwIP 胶水层（osal shim、pthread shim 等），**不进 demo 构建**，需要时用 `bash phase2/build_phase2.sh` 单独编译 |
 | `rtconfig.py` | CPU/toolchain/链接参数（`ck804ef`，csky-elfabiv2-gcc） |

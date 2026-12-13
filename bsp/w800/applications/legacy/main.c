@@ -1,0 +1,413 @@
+/*
+ * 【历史备份·未完成·不参与编译】
+ *
+ * 本文件 = W800 BSP 从 rtt-master 迁出时的 applications/main.c，即
+ * "RT-Thread full @ W800 Phase 1：led + ota 线程活性探针（bt_mark 打点版）"。
+ * 迁出时它一直没跑通：
+ *   - 链接缺 wdt_setup_30s / smoke_entry / scan_probe / netinfo_probe /
+ *     mqtt_probe / g_hb_ota 等符号（这些都在 phase2/ 胶水层里，而
+ *     scons 构建不编 phase2，直接链接必 undefined reference 失败）
+ *   - 串口命令通道是裸轮询 + bt_str 打点，未接入 finsh
+ *
+ * 现在能跑的入口在 ../demo.c（RT_USING_USER_MAIN 的 main()）。
+ * 保留本文件只为留档：要恢复 ota/wifi 那条线时，从这里取骨架。
+ *
+ * 注意：legacy/ 子目录没有 SConscript，applications/SConscript 只 Glob
+ * 顶层 *.c，所以这个 main() 不会被编译（否则会和 demo.c 的 main() 冲突）。
+ */
+/*
+ * RT-Thread full @ W800 Phase 1：led + ota 线程活性探针（bt_mark 打点版）
+ *
+ * 2026-12-09 排查 PHASE1.md 未解问题：ota 线程死活 / RX 命令通道死。
+ * 上一轮实验代码随 untracked BSP 丢失，本文件以 Nano 版（rtt-wm main.c）
+ * 为蓝本重建 ota 线程：
+ *  - 读法 = bt_getc_timeout（判 count 后才读 RX window，规避上轮
+ *    bt_getc_raw 空 FIFO 读 RX window 挂总线/异常的嫌疑）
+ *  - 轮询间 rt_thread_mdelay(10) 让出 CPU（full 版有 led(20)/finsh(20)/
+ *    idle(31) 同驻，prio 4 无让出死循环会饿死它们；Nano 版无 finsh 且
+ *    led prio 更高故未暴露）
+ *  - 第一圈打点判读表：
+ *      O 无           = ota 线程没被调度（创建/startup 问题）
+ *      O t m 出 d 缺  = tick 死（mdelay 卡死），线程本身活着
+ *      d S 出         = tick + 线程上下文 console TX 都活
+ *      R 每秒出现     = 轮询心跳正常（FIFO 快照随行）
+ *      r + hex        = RX 收到字节（PC 发数据验证 FIFO 进数）
+ * 刻意不动 drv_uart.c（finsh INT_RX 未使能是独立疑点，A/B 单变量）。
+ */
+#include <rtthread.h>
+#include <stdint.h>
+#include <string.h>
+
+#define PB8_DATAEN  (*(volatile uint32_t *)0x40011404u)
+#define PB8_DATA    (*(volatile uint32_t *)0x40011400u)
+#define PB8_BIT     (1u << 8)
+
+/* 裸 UART0 打点（boot_trace.c，无 RT 依赖，带 FIFO 满超时防挂死） */
+extern void bt_mark(char c);
+extern void bt_str(const char *s);
+extern void bt_putc(char c);
+extern void bt_hex(unsigned int v);
+extern void bt_num(unsigned int v);
+extern int  bt_getc_timeout(uint8_t *c, uint32_t loops);
+
+/* G-18：双心跳标志（定义在 wm_osal_rtt.c） */
+extern volatile unsigned char g_hb_ota, g_hb_g8w, g_ota_busy;
+
+#define UART0_FIFO  (*(volatile uint32_t *)0x4001061Cu)
+
+static void fifo_snapshot(void)
+{
+    bt_str(" fifo=0x");
+    bt_hex(UART0_FIFO);
+}
+
+/* ===== led 线程（原样保留） ===== */
+static struct rt_thread led_thread;
+static char led_stack[512];
+
+static void led_entry(void *param)
+{
+    PB8_DATAEN |= PB8_BIT;
+    while (1) {
+        PB8_DATA &= ~PB8_BIT;      /* 亮 */
+        rt_thread_mdelay(500);
+        PB8_DATA |= PB8_BIT;       /* 灭 */
+        rt_thread_mdelay(500);
+    }
+}
+
+static int led_init(void)
+{
+    rt_thread_init(&led_thread, "led", led_entry, RT_NULL,
+                   led_stack, sizeof(led_stack), 20, 10);
+    rt_thread_startup(&led_thread);
+    return 0;
+}
+INIT_APP_EXPORT(led_init);
+
+/* ===== ota 线程：RX 轮询探针 ===== */
+static struct rt_thread ota_thread;
+/* G-16（2026-12-12）：1024→8192。铁证：[E/kernel.sched] thread:ota stack
+ * overflow（G-15 实测）——Phase2 装配全链（wm_wifi_init→wpa_supplicant_init
+ * →add_iface→tls_wl_init）跑在本线程上下文，1KB 在链最深处（wpa task 创建
+ * 后）必爆，装配线程当场死 → wifi_init 永不返回 → 全链假象（G-8/G-9 时代
+ * 的"hw_sleep 死等"实为线程已死）。8KB 对齐官方 wpa task 6KB 量级。 */
+static char ota_stack[8192];
+
+static char cmd_line[32];
+static unsigned int cmd_pos = 0;
+
+/* 不赌 csky minilibc 的 strcmp：3 行自写 */
+static int line_is(const char *line, const char *cmd)
+{
+    while (*cmd) {
+        if (*line++ != *cmd++) return 0;
+    }
+    return 1;   /* 2026-12-11: 前缀匹配（原 *line==0 精确匹配不吃 "wifi scan" 子命令） */
+}
+
+/* ===== 串口自升级（2026-12-10 从 temp_rtt 移植，ops 层换 flm_ 直写）=====
+ * 流程：upd:<size> → 擦 ota 区(0x131000, 4KB 对齐) → READY → xmodem-1k 收
+ * full_ota.img(64B 头+payload, -r 0800f400 -H 08131000 -u 08131000) →
+ * 每块写 0x131000+file_pos 并 XIP 读回校验 → 完成后写复位原因(OTA=5)+WDT 复位
+ * → bootloader 校验 ota 区头 → 拷 app 区 → 新固件起。 */
+#define OTA_BASE   0x131000u
+#define XSOH  0x01
+#define XSTX  0x02
+#define XEOT  0x04
+#define XACK  0x06
+#define XNAK  0x15
+#define XC    0x43
+#define XBLK  1024
+
+extern int  flm_write(uint32_t addr, const uint8_t *buf, uint32_t len);
+extern int  flm_erase_region(uint32_t addr, uint32_t len);
+extern void flm_reboot_ota(void);
+extern void flm_selfcopy_flash(uint32_t src_flash, unsigned int total);
+
+static uint16_t xcrc16(const uint8_t *p, unsigned int n)
+{
+    uint16_t crc = 0;
+    while (n--) {
+        crc ^= (uint16_t)(*p++) << 8;
+        for (int i = 0; i < 8; i++) {
+            crc = (crc & 0x8000u) ? (uint16_t)((crc << 1) ^ 0x1021u) : (uint16_t)(crc << 1);
+        }
+    }
+    return crc;
+}
+
+static void ota_xmodem_recv(unsigned int total_size)
+{
+    static uint8_t blk[3u + XBLK + 2u];
+    unsigned int file_pos = 0, wrote = 0;
+    uint8_t expect = 1, blk_type = 0;
+    unsigned int in_blk = 0, blk_len = 0;
+    int phase = 0;
+    uint32_t idle = 0;
+    uint8_t c;
+    extern unsigned char __ramcode_start[];
+    extern unsigned char __ramcode_load[];
+    extern unsigned char __ramcode_end[];
+
+    /* 2026-12-11 分块直写 OTA：4KB 块流式写 app_ota 区(0x131000 非执行区)，
+     * 收满后 .ramcode 自搬代码从 flash 源搬到 app 区。彻底摆脱 RAM 收包
+     * 的 200KB 上限（phase2 固件 418KB 的救命通道）。
+     * 防误砖闸：<8KB 拒收；上限 700000（app_ota 区 0xAF000=704KB）。 */
+    if (total_size < 8192u) { bt_str("[ota] size too small (refuse)\r\n"); return; }
+    if (total_size > 700000u) { bt_str("[ota] size too big\r\n"); return; }
+    {
+        /* 擦净 ota 区（向上取整 4KB 扇区） */
+        unsigned int elen = (total_size + 4095u) & ~4095u;
+        bt_str("\r\n[ota] erase app_ota "); bt_num(elen);
+        bt_str(" bytes...\r\n");
+        if (flm_erase_region(OTA_BASE, elen) != 0) {
+            bt_str("[ota] erase param err\r\n"); return;
+        }
+        bt_str("[ota] erased, READY - start xmodem-1k now\r\n");
+    }
+
+    unsigned last_c = rt_tick_get();
+    int got_first = 0;
+    while (1) {
+        if (!bt_getc_timeout(&c, 60000)) {          /* ~1.5-10ms 一轮（轮速不定）*/
+            /* 2026-12-10 终版：C 用 rt_tick 定时 500ms + 收到首块后停发——
+             * 块间转窗口漏 C 会让 PC 误读 ACK 造成字节流错位（块6起CRC全错实锤）*/
+            unsigned now = rt_tick_get();
+            if (phase == 0 && !got_first && (now - last_c) >= 500u) {
+                bt_putc(XC);
+                last_c = now;
+            }
+            if ((now - last_c) >= 60000u) { bt_str("\r\n[ota] timeout 60s\r\n"); return; }
+            continue;
+        }
+        idle = 0;
+        got_first = 1;
+        if (phase == 0) {
+            if (c == XSTX || c == XSOH) {
+                blk_type = c; blk[0] = c; in_blk = 1;
+                blk_len = (blk_type == XSTX) ? (3u + XBLK + 2u) : (3u + 128u + 2u);
+                phase = 1;
+            }
+            continue;
+        }
+        blk[in_blk++] = c;
+        if (in_blk < blk_len) continue;
+
+        /* 块收满 */
+        unsigned int data_len = (blk_type == XSTX) ? XBLK : 128u;
+        uint8_t seq = blk[1], seq_inv = blk[2];
+        uint8_t *data = &blk[3];
+        uint16_t crc_rx = (uint16_t)((blk[3 + data_len] << 8) | blk[3 + data_len + 1]);
+
+        if (seq_inv != (uint8_t)(0xFFu - seq) || crc_rx != xcrc16(data, data_len)) {
+            bt_str("\r\n[n:c] seq="); bt_num(seq);
+            bt_str(" calc="); bt_hex(xcrc16(data, data_len));
+            bt_str(" rx="); bt_hex(crc_rx);
+            bt_putc(XNAK); phase = 0; continue;
+        }
+        if (seq == (uint8_t)(expect - 1)) { bt_putc(XACK); phase = 0; continue; }
+        if (seq != expect) { bt_str("[n:s]"); bt_num(seq); bt_putc(XNAK); phase = 0; continue; }
+
+        /* 有效新块：按 total_size 截断 padding 后直接写 app_ota 区 */
+        unsigned int remain = (file_pos < total_size) ? (total_size - file_pos) : 0u;
+        unsigned int wr = (data_len > remain) ? remain : data_len;
+        if (wr > 0) {
+            /* 分块直写：file_pos 每块 +1024 → 地址恒 256B 对齐（xmodem-1k），
+             * 末块 wr<1024 时 flm_write 内部拆整页+尾页 */
+            if (flm_write(OTA_BASE + file_pos, data, wr) != 0) {
+                bt_str("\r\n[ota] flm_write FAIL @"); bt_num(file_pos);
+                bt_str(" abort\r\n"); return;
+            }
+            wrote += wr;
+        }
+        file_pos += data_len;
+        expect++;
+        bt_putc(XACK);
+        phase = 0;
+
+        if (file_pos >= total_size) {
+            unsigned int k;
+            unsigned int rsz;
+            extern void wdt_stop(void);
+            bt_str("\r\n[ota] got "); bt_num(wrote);
+            bt_str(" bytes, stop tick + flash self-copy\r\n");
+            wdt_stop();                               /* G-18：自搬期关狗（ramcode 尾自足复位，不依赖外部使能） */
+            *(volatile uint32_t *)0xE000E010u = 0u;   /* 停 SysTick：擦写期间 ISR 取指=死 */
+            rsz = (unsigned int)(__ramcode_end - __ramcode_start);
+            for (k = 0; k < rsz; k++) {
+                __ramcode_start[k] = __ramcode_load[k];
+            }
+            /* jsr 寄存器间接调用，落 RAM；源=app_ota flash 区，XIP 读+256B
+             * RAM 中转（内部无外部调用），写完内联 WDT 复位，正常不返回 */
+            ((void (*)(uint32_t, unsigned int))__ramcode_start)(OTA_BASE, total_size);
+            bt_str("[ota] selfcopy returned?! halt\r\n");
+            while (1) {
+            }
+        }
+    }
+}
+
+static void ota_cmd_exec(const char *line)
+{
+    if (line[0] == 0) return;
+    if (strncmp(line, "upd:", 4) == 0) {
+        unsigned int size = 0;
+        const char *s = line + 4;
+        extern volatile unsigned char g_ota_busy;
+        while (*s >= '0' && *s <= '9') { size = size * 10u + (unsigned)(*s - '0'); s++; }
+        bt_str("\r\n[ota] upd cmd, size="); bt_num(size); bt_str("\r\n");
+        g_ota_busy = 1;                 /* G-18：擦写+传输期 g8w 单保喂狗 */
+        if (size) ota_xmodem_recv(size);
+        g_ota_busy = 0;
+    } else if (strncmp(line, "dump ", 5) == 0) {
+        unsigned addr = 0; const char *s = line + 5;
+        static const char h[] = "0123456789abcdef";
+        volatile unsigned char *p; int i;
+        while (*s == ' ') s++;
+        while ((*s >= '0' && *s <= '9') || (*s >= 'a' && *s <= 'f')) {
+            addr = addr * 16 + (*s > '9' ? (*s | 32) - 'a' + 10 : *s - '0'); s++;
+        }
+        p = (volatile unsigned char *)addr;
+        bt_str("\r\n[ota] hdr@0x");
+        bt_hex(addr); bt_str(":");
+        for (i = 0; i < 64; i++) {
+            if ((i % 16) == 0) bt_str("\r\n  ");
+            bt_putc(h[p[i] >> 4]); bt_putc(h[p[i] & 0xF]); bt_putc(' ');
+        }
+        bt_str("\r\n");
+    } else if (line_is(line, "ver")) {
+        bt_str("\r\n[cmd] ver=rtt-full phase2-smoke\r\n");
+    } else if (line_is(line, "wifi")) {
+        /* 2026-12-11: Phase2 装配+连接冒烟。带参=指定 AP：`wifi <ssid> <pwd>`；
+         * `wifi scan` = B 路线直驱扫描（nm sync 死等绕行） */
+        extern void smoke_entry(const char *ssid, const char *pwd);
+        extern void scan_probe(void);
+        /* 备份入库时已按仓库规则脱敏：原为家里测试 AP 的 SSID/密码默认值。
+        真机调试时用 `wifi <ssid> <pwd>` 现场指定即可。 */
+        const char *ssid = "<test-ap-ssid>";
+        const char *pwd  = "<test-ap-password>";
+        char *p = (char *)line + 4;            /* 跳过 "wifi" */
+        while (*p == ' ') p++;
+        if (strncmp(p, "scan", 4) == 0) {      /* 先判 scan（p 已跳过空格） */
+            bt_str("\r\n[wifi] scan_probe\r\n");
+            scan_probe();
+            return;
+        }
+        if (strncmp(p, "info", 4) == 0) {      /* Phase4: 网络信息探测 */
+            extern void netinfo_probe(void);
+            bt_str("\r\n[wifi] netinfo_probe\r\n");
+            netinfo_probe();
+            return;
+        }
+        if (strncmp(p, "mqtt", 4) == 0) {      /* Phase5: MQTT 直连冒烟 */
+            extern void mqtt_probe(void);
+            bt_str("\r\n[wifi] mqtt_probe\r\n");
+            mqtt_probe();
+            return;
+        }
+        if (*p) {                              /* 有参数：wifi <ssid> <pwd> */
+            char *q = p;
+            while (*q && *q != ' ') q++;
+            if (*q) { *q = 0; pwd = q + 1; while (*pwd == ' ') pwd++; }
+            ssid = p;
+        }
+        bt_str("\r\n[wifi] entry ssid=");
+        bt_str(ssid);
+        bt_str("\r\n");
+        smoke_entry(ssid, pwd);
+    } else {
+        bt_str("\r\n[cmd] ? ");
+        bt_str(line);
+        bt_str(" (cmds: ver|upd:<size>|dump <hex>)\r\n");
+    }
+}
+
+static void ota_entry(void *param)
+{
+    unsigned int beats = 0;
+    uint8_t c;
+
+    bt_mark('O');                       /* ota 线程被调度到 */
+
+    while (1) {
+        g_hb_ota = 1;                   /* G-18：命令通道心跳（10ms 节拍） */
+        if (!bt_getc_timeout(&c, 20000)) {   /* ~0.5ms 安全轮询 */
+            beats++;
+            if (beats == 1) {
+                bt_mark('t');               /* 第一圈轮询路径走通 */
+                /* smoke：mdelay 前后 + rt_kprintf（线程上下文全验证） */
+                bt_mark('m');
+                bt_mark('d');               /* yield 后（原 mdelay 路径） */
+                rt_kprintf("[ota] smoke ok\n");
+                bt_mark('S');               /* 线程上下文 console TX OK */
+                /* G-18：开机打印复位原因（自动复位后自证"上次是狗咬的"） */
+                {
+                    extern void bt_str(const char *s);
+                    extern void bt_num(unsigned int v);
+                    unsigned reason = (*(volatile unsigned int *)0x20047EFCu) & 0xFFu;
+                    bt_str("\r\n[wdt] boot reason="); bt_num(reason);
+                    bt_str(reason == 3u ? " (WDT BITE!)" : reason == 5u ? " (OTA)" :
+                           reason == 4u ? " (ACTIVE)" : " (POWER_ON?)");
+                    bt_str("\r\n");
+                }
+            }
+            if ((beats % 100) == 0) {
+                bt_mark('N');               /* 2026-12-10 A/B：纯 mark 去 fifo_snapshot */
+            }
+            rt_thread_mdelay(10);           /* 轮询节拍 + 让出 CPU */
+            continue;
+        }
+
+        bt_mark('r');                       /* 收到字节 */
+        bt_hex(c);
+        fifo_snapshot();
+
+        if (c == 0x1b) {                    /* ESC=PC 弹幕噪声：清行缓冲防污染命令 */
+            cmd_pos = 0;
+            continue;
+        }
+        if (c == '\n' || c == '\r') {
+            cmd_line[cmd_pos] = 0;
+            ota_cmd_exec(cmd_line);
+            cmd_pos = 0;
+            continue;
+        }
+        if (cmd_pos < sizeof(cmd_line) - 1) {
+            cmd_line[cmd_pos++] = (char)c;
+        } else {
+            cmd_pos = 0;
+        }
+    }
+}
+
+static int ota_init(void)
+{
+    /* G-18：WDT 30s 上膛（双心跳喂狗，见 wm_osal_rtt.c）——挂死自动复位 */
+    {
+        extern void wdt_setup_30s(void);
+        wdt_setup_30s();
+    }
+    /* G-25：prio 4→15。铁证：直连路径的 ctrl 发送方=本线程(rt=4)>wpa(rt=5)
+     * → sem release 唤醒本线程抢先 free 掉 execute 正在收尾的 r5 同步块
+     * → eloop 超时链表踩已释放内存 → 后续命令永不 dispatch（wpa 栈采样
+     * 恒在 eloop 等待+ota L253 断言 3612 次实锤）。
+     * 位次对齐官方 wm_task_config.h（FreeRTOS 越大越高，MAX=16 实锤）：
+     * 本线程主角色=命令解释器=官方 CLI(LOG/CLI=8)→rt15（垫片公式
+     * rt=31-2*wm）；兼 OTA 收包(OTA_HTTP=7→rt17)。低于 wpa(rt5)/macsw(rt3)
+     * 根除 free 竞争；高于 finsh/led(20)/idle(31)。 */
+    rt_thread_init(&ota_thread, "ota", ota_entry, RT_NULL,
+                   ota_stack, sizeof(ota_stack), 7, 10);
+    rt_thread_startup(&ota_thread);
+    return 0;
+}
+INIT_APP_EXPORT(ota_init);
+
+int main(void)
+{
+    *(volatile uint32_t *)0xE000E010u = 0x7u;   /* CORET ENABLE|TICKINT|CLK（tick 起跳点：timer init 已完成） */
+    bt_mark('Z');
+    while (1) {
+        rt_thread_mdelay(500);
+    }
+}
