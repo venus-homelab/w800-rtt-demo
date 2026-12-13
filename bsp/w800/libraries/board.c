@@ -21,6 +21,23 @@ extern unsigned char __bss_end__[];
 #define VIC_ISER       (*(volatile uint32_t *)0xE000E100u)
 #define IRQ_SYS_TICK   25           /* WM_IRQ_SYS_TICK -> CORET */
 
+/* 2026-12-13 resume-wifi：补 rt_hw_us_delay 的 CORET 忙等实现。
+ * RT-Thread 只在 kservice.c 放了 weak 空桩（打 warning 就返回）——我们的
+ * ck804ef BSP 从 Nano 版迁移时漏了它（sdk_shim.c 的注释还写着“board.c CORET
+ * 忙等版”，实际不存在）。后果：所有 rt_hw_us_delay(N) 都是 0 延时
+ * （LED 诊断闪变成不可分辨的快闪、SDK 的 udelay 也全失效）。
+ * 实现：读 CORET->VAL（24 位递减计数器，240MHz→240 计数/µs），
+ * 无符号减法跨溢出累加，总时长 < 2^32 计数即正确。 */
+void rt_hw_us_delay(rt_uint32_t us)
+{
+    rt_uint32_t start = *(volatile rt_uint32_t *)0xE000E018u;   /* CORET->VAL */
+    rt_uint32_t ticks = us * (CPU_CLK_HZ / 1000000u);
+
+    while ((rt_uint32_t)(start - *(volatile rt_uint32_t *)0xE000E018u) < ticks)
+    {
+    }
+}
+
 void rt_hw_board_init(void)
 {
 #ifdef RT_USING_HEAP

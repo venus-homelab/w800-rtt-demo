@@ -82,11 +82,13 @@ void bt_mark(char c)
         /* ispr/iabr 用 tick ISR 采样的全局值（风暴中现读寄存器会被打断打不完，
          * 全局值一次内存读即可完成） */
         extern volatile unsigned int g_tick_ispr, g_tick_iabr;
-        bt_putc(' '); bt_putc('i'); bt_putc('s'); bt_putc('e'); bt_putc('r'); bt_putc('=');
-        bt_hex(*(volatile unsigned int *)0xE000E100u);
-        bt_putc(' '); bt_putc('i'); bt_putc('s'); bt_putc('p'); bt_putc('r'); bt_putc('=');
+        /* ispr 优先打：X 打印在风暴中会被打断（约 35 字符后就截断），
+         * 把“挂起位图”放第一个，截断也能看出是谁 */
+        bt_putc(' '); bt_putc('p'); bt_putc('=');
         bt_hex(g_tick_ispr);
-        bt_putc(' '); bt_putc('i'); bt_putc('a'); bt_putc('b'); bt_putc('r'); bt_putc('=');
+        bt_putc(' '); bt_putc('e'); bt_putc('=');
+        bt_hex(*(volatile unsigned int *)0xE000E100u);
+        bt_putc(' '); bt_putc('a'); bt_putc('=');
         bt_hex(g_tick_iabr);
     }
 }
