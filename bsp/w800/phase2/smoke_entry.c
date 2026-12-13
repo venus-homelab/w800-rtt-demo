@@ -761,6 +761,25 @@ void smoke_entry(const char *ssid, const char *pwd)
 
     rt_kprintf("[smk] 11 dt_auto_init\n");
     wm_dt_auto_init_device();
+    /* 2026-12-13 resume-wifi：dt_auto_init 会把 I2C/ADC 驱动初始化并开它们的
+     * VIC 中断（实测 iser 从 0x02000000 变成含 bit10/bit11），但这两个外设
+     * 在 WiFi 链上根本不用，且我们的移植里没有对应 handler——SDK ISR 出口
+     * （csi_kernel_intrpt_exit→rt_interrupt_leave）会重开中断，挂起的
+     * 无主中断立即嵌套重入→栈被无限嵌套耗尽→EPC=0 X 风暴（实测 190 次/秒）。
+     * 精确关掉 I2C(10)/ADC(11)，现场打印 ISER/ISPR/IABR 留证。
+     * VIC 基址：ISER=0xE000E100 / ICER=0xE000E104 / ISPR=0xE000E200 /
+     * IABR=0xE000E300（与 irq_bridge_init 同款实锤）。 */
+    {
+        volatile unsigned int *VIC_ISER = (volatile unsigned int *)0xE000E100u;
+        volatile unsigned int *VIC_ICER = (volatile unsigned int *)0xE000E104u;
+        volatile unsigned int *VIC_ISPR = (volatile unsigned int *)0xE000E200u;
+        volatile unsigned int *VIC_IABR = (volatile unsigned int *)0xE000E300u;
+        unsigned int iser0 = VIC_ISER[0], ispr0 = VIC_ISPR[0], iabr0 = VIC_IABR[0];
+        rt_kprintf("[irq] before: iser=%08x ispr=%08x iabr=%08x\n", iser0, ispr0, iabr0);
+        VIC_ICER[0] = (1u << 10) | (1u << 11);   /* I2C + ADC */
+        rt_kprintf("[irq] after  mask I2C/ADC: iser=%08x ispr=%08x iabr=%08x\n",
+                   VIC_ISER[0], VIC_ISPR[0], VIC_IABR[0]);
+    }
 
     rt_kprintf("[smk] 12 event_init 跳过（组件表里有，避免重复创建/删队列）\n");
 
