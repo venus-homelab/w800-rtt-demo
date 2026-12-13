@@ -126,13 +126,32 @@ int rt_hw_uart_init(void)
     serial0.config.flowcontrol = RT_SERIAL_FLOWCONTROL_NONE;
     serial0.config.reserved    = 0;
 
+    /* 注册必须带 RT_DEVICE_FLAG_INT_RX：finsh 用 INT_RX|STREAM 打开 console，
+     * rt_serial_open 会校验 oflag 与 dev->flag，缺这个位直接 -RT_EIO 失败，
+     * 表现为"串口有输出但敲命令毫无反应" */
     rt_hw_serial_register(&serial0, "uart0",
-                          RT_DEVICE_FLAG_RDWR | RT_DEVICE_FLAG_STREAM,
+                          RT_DEVICE_FLAG_RDWR | RT_DEVICE_FLAG_INT_RX |
+                          RT_DEVICE_FLAG_STREAM,
                           RT_NULL);
 
+    return 0;
+}
+
+/* ---------------- RX 轮询线程（组件初始化阶段启动） ----------------
+ *
+ * 注意：线程不能建在 rt_hw_uart_init 里。rt_hw_uart_init 由
+ * rt_hw_board_init 调用，而 rtthread_startup() 里 board_init 发生在
+ * rt_system_scheduler_init() 之前——此时 rt_thread_priority_table 还没
+ * 初始化（全零），rt_thread_startup 插进去等于插进空链表，线程静默丢失。
+ * 用 INIT_APP_EXPORT 挪到 main 线程的 rt_components_init() 里执行，与
+ * demo_init / finsh_system_init 同阶段，安全。
+ */
+static int uart_rx_poll_init(void)
+{
     rt_thread_init(&uart_rx_thread, "uart0_rx", uart_rx_thread_entry, RT_NULL,
                    uart_rx_stack, sizeof(uart_rx_stack), 20, 10);
     rt_thread_startup(&uart_rx_thread);
 
     return 0;
 }
+INIT_APP_EXPORT(uart_rx_poll_init);

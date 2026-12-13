@@ -49,6 +49,12 @@ static void led_set_mode(rt_bool_t enable, rt_bool_t on)
     led_set(on);
 }
 
+/* 读回 PB8 电平：低=点亮（读 GPIOB_DATA bit8，不依赖任何内部标志） */
+static const char *led_state_str(void)
+{
+    return (GPIOB_DATA & LED_BIT) ? "OFF (level=1)" : "ON (level=0)";
+}
+
 static void led_gpio_init(void)
 {
     GPIOB_AF_SEL  &= ~LED_BIT;   /* 复用功能关闭 -> 普通 GPIO */
@@ -106,7 +112,9 @@ static int demo_init(void)
 }
 INIT_APP_EXPORT(demo_init);
 
-static int cmd_demo_ver(int argc, char **argv)
+/* msh 命令名 = 导出符号名，所以函数名直接就是命令名（别带 cmd_ 前缀，
+ * 否则 shell 里得敲 cmd_led_on 这种怪名字） */
+static int demo_ver(int argc, char **argv)
 {
     RT_UNUSED(argc);
     RT_UNUSED(argv);
@@ -115,42 +123,44 @@ static int cmd_demo_ver(int argc, char **argv)
     rt_kprintf("RT-Thread %d.%d.%d, tick %d Hz\n",
                RT_VERSION_MAJOR, RT_VERSION_MINOR, RT_VERSION_PATCH,
                RT_TICK_PER_SECOND);
+    rt_kprintf("LED: %s, blink %s\n", led_state_str(),
+               led_blink_enabled ? "on" : "stopped");
     return 0;
 }
-MSH_CMD_EXPORT(cmd_demo_ver, show W800 demo version);
+MSH_CMD_EXPORT(demo_ver, show W800 demo version and LED state);
 
-static int cmd_led_on(int argc, char **argv)
+static int led_on(int argc, char **argv)
 {
     RT_UNUSED(argc);
     RT_UNUSED(argv);
 
     led_set_mode(RT_FALSE, RT_TRUE);
-    rt_kprintf("LED ON (blink stopped)\n");
+    rt_kprintf("LED %s (blink stopped)\n", led_state_str());
     return 0;
 }
-MSH_CMD_EXPORT(cmd_led_on, turn on the W800 LED);
+MSH_CMD_EXPORT(led_on, turn on the W800 LED);
 
-static int cmd_led_off(int argc, char **argv)
+static int led_off(int argc, char **argv)
 {
     RT_UNUSED(argc);
     RT_UNUSED(argv);
 
     led_set_mode(RT_FALSE, RT_FALSE);
-    rt_kprintf("LED OFF (blink stopped)\n");
+    rt_kprintf("LED %s (blink stopped)\n", led_state_str());
     return 0;
 }
-MSH_CMD_EXPORT(cmd_led_off, turn off the W800 LED);
+MSH_CMD_EXPORT(led_off, turn off the W800 LED);
 
-static int cmd_led_toggle(int argc, char **argv)
+static int led_toggle(int argc, char **argv)
 {
     RT_UNUSED(argc);
     RT_UNUSED(argv);
 
     led_set_mode(RT_FALSE, (GPIOB_DATA & LED_BIT) ? RT_TRUE : RT_FALSE);
-    rt_kprintf("LED toggled (blink stopped)\n");
+    rt_kprintf("LED %s (blink stopped)\n", led_state_str());
     return 0;
 }
-MSH_CMD_EXPORT(cmd_led_toggle, toggle the W800 LED);
+MSH_CMD_EXPORT(led_toggle, toggle the W800 LED);
 
 int main(void)
 {
