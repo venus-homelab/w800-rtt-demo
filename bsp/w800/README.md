@@ -117,12 +117,38 @@ v2 新增取证手段：
 - `th [name]` 命令（ota shell）：线程表（stat/sp/栈用量/优先级），走 bt_* 裸通道，
   finsh 被抢 RX 或 console 锁时也能看现场
 
-### v2 待验证的卡点
+### v4 新证据（2026-12-13 深夜，比 v1/v2 更进一步）
 
-- `nm state=0`、`[net] netif=0x00000000`（lwIP netif 未建）
-- 启动时三条错（待查）：`ptb: partition table md5 checksum error`、
-  `nvs_pt: read pt nvs fail`、`ft: ft_0 not found`
-- 下一步：`wifi <ssid> <pwd>` 真连（credential 请在自己串口终端里敲，别过聊天/仓库）
+装配链**完整走通**：`wifi_init=0`、`net_stack_init=0`，`th` 命令可见 macsw /
+wpa_supplicant / tcpip_thread / wm_nm 全部创建且栈用量健康（ota 360/8192）。
+
+但装配后约 1 分钟内系统腐化，现场（`th` 命令输出到 wpa_supplicant 时）：
+
+```
+wpa_supplicant: stat=7 sp=0x2001a…(ota 线程 EPC=0 异常，打印中断)
+[E/kernel.sched] thread:xS\x01 stack overflow
+[sof] th=0x20009de0 name=xS\x01 sp=0x00000000 addr=0x00000000 size=0
+X 00000000/00000010 iser=0xa200c3fe      ← 随后 X 风暴，系统死
+```
+
+**定位**：`0x20009de0` 落在 `wm_hal_dma.c` 的 `hal_dma_ch_list` 数据区
+（bss 0x20009d1c-0x20009dd8，见 rtthread.map）——**指向 DMA 数据区的野指针
+被当成线程指针进了调度路径**，与当年 neptune G-53 r28「垃圾 TCB 入就绪表→
+rt_current=0x20009818」同一签名。r28 的 sem 墓地（延迟 5s 删除）已在我们的
+wm_osal_rtt.c 里，但同类腐败仍会出现。
+
+参考：当年 26 轮的完整排查档案在 `~/homelab/backup/PHASE2.md` / `ROADMAP.md`
+（结论：wpa/macsw 深水区的系统性脆弱，外围补丁 ROI 已尽；建议方向=系统性
+OSAL 语义逐项对照官方，或 git bisect 退化提交——但 rtt-master 仓库已被外部
+清理，二分历史没了）。
+
+### v2/v3 已修的干扰源
+
+- macsw blob 日志（`g_wifi_log_enable`，实测装配后本来就是 0，v2 的关闭代码
+  留着无害）
+- rf53k kicker 每拍寄存器快照（已关，保留 psa+PING 与 30s 存活标记）
+- sem 垫片 `[sewa]/[sewd]` 无限等待追踪（保留，macsw 事件循环每拍两条）
+- `th [name]` 线程表命令（ota shell，bt_* 裸通道）
 
 ### 环境备注
 
