@@ -75,13 +75,19 @@ static char led_stack[512];
 
 static void led_entry(void *param)
 {
+    /* 2026-12-13 resume-wifi：改为开机自检 3 闪（各 300ms），之后不再周期闪烁。
+     * 两个原因：① 用户要求"启动后先闪一次"——先证明 LED 本身是好的，否则诊断
+     * 闪光无法解读；② 周期闪烁会把 phase2 的 LED 里程碑闪光（400ms）完全掩盖，
+     * 且定时器死亡后本线程冻在半路，状态不可控。PB8 此后专供诊断信道。 */
+    int i;
     PB8_DATAEN |= PB8_BIT;
-    while (1) {
+    for (i = 0; i < 3; i++) {
         PB8_DATA &= ~PB8_BIT;      /* 亮 */
-        rt_thread_mdelay(500);
+        rt_thread_mdelay(300);
         PB8_DATA |= PB8_BIT;       /* 灭 */
-        rt_thread_mdelay(500);
+        rt_thread_mdelay(300);
     }
+    for (;;) rt_thread_mdelay(1000);   /* 自检完成，常驻不再点灯 */
 }
 
 static int led_init(void)

@@ -107,6 +107,7 @@ def include_paths(bsp_dir, rtt_root):
         os.path.join(sdk, 'components', 'wm_debug', 'include'),
         os.path.join(sdk, 'components', 'wm_partition_table', 'include'),
         os.path.join(sdk, 'components', 'wm_heap', 'include'),
+        os.path.join(sdk, 'components', 'wm_wifi', 'include'),
         os.path.join(sdk, 'components', 'wm_soc', 'w80x', 'include'),
         os.path.join(sdk, 'components', 'wm_dt', 'include'),
         os.path.join(sdk, 'components', 'wm_dt', 'config'),

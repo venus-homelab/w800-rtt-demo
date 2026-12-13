@@ -15,6 +15,9 @@
  * 每步 rt_kprintf 打点，真机串口逐步定位卡点。
  */
 #include <rtthread.h>
+#include <string.h>
+#include "wm_wifi.h"          /* E 计划：wm_wifi_config_t / WM_WIFI_IF_STA（2026-12-13 补：
+                              * 以前用 {char*,char*} 指针对充配置结构，set_config 必失败） */
 #include <stdlib.h>   /* srand（原缺声明） */
 
 /* 定义在 wm_osal_rtt.c（G-53 sem 释放者登记取证表），此处只是前向声明 */
@@ -49,17 +52,12 @@ extern int         wm_rf_check(void);
 extern int         wm_nvs_init(const char *partition_name);
 extern int         wm_dt_auto_init_device(void);
 extern int         wm_event_init(void);
-extern int         wm_nm_start_wifi_station(void *cfg);
 extern int         wm_nm_get_wifi_station_state(void);
-extern int         wm_wifi_scan_start(const void *config, int block);
-extern int         wm_wifi_init(void);
 /* G-3：垫片路径建探针（复现 wpa 的传参路径） */
 typedef void *wm_os_task_t;
 extern int wm_os_internal_task_create(wm_os_task_t *task, const char *name,
                                       void (*entry)(void *param), void *param,
                                       unsigned int stk, unsigned int prio, unsigned int flag);
-extern int         wm_wifi_scan_get_ap_num(unsigned short *number);
-extern int         wm_wifi_scan_get_ap_records(unsigned short *number, void *ap_records);
 
 /* B 路线的 scan 直驱（2026-12-11 深夜）：绕过 nm 状态机的 sync 等待，
  * 直接扫射频层。AP record 结构按 wm_wifi_types.h 手工对齐（bssid[6] 起）。 */
@@ -148,9 +146,9 @@ static void smk_led_blink(int times)
         /* 2026-12-13：忙等不用 mdelay——实测 nm_start 之后定时器系统死亡，
          * mdelay 永不返回（LED 冻住不闪、命令通道失联的根因）。
          * rt_hw_us_delay 走 CORET 忙等，不依赖调度器/定时器。 */
-        rt_hw_us_delay(120000);           /* 亮 120ms */
+        rt_hw_us_delay(400000);           /* 亮 400ms（加长：120ms 容易被漏看） */
         *data |= (1u << 8);               /* 灭 */
-        rt_hw_us_delay(280000);           /* 灭 280ms：组间分隔，便于肉眼分组 */
+        rt_hw_us_delay(200000);           /* 灭 200ms：组间分隔，便于肉眼分组 */
     }
 }
 
@@ -261,13 +259,27 @@ static void conn_thread_entry(void *param)
     int i;
     (void)i;
     {
-        /* E 计划：绕开 nm ctrl 路径直连 wifi 层（r25 骨架） */
-        extern int wm_wifi_set_config(int ifx, void *cfg);
-        extern int wm_wifi_connect(void);
-        int r2;
+        /* E 计划：绕开 nm ctrl 路径直连 wifi 层（r25 骨架）
+         * 2026-12-13 修正：以前传的是 {char*, char*} 两个指针，而 SDK 的
+         * wm_wifi_config_t 是 union（sta:ssid[32]/password[64]/... 定长数组）
+         * ——结构完全不同，set_config 必然解析失败（实测 ret=-20003）。
+         * 现在直接引 SDK 头用真实类型，memcpy 进数组。 */
+        int r2;   /* set_config/connect 的真实声明已由 wm_wifi.h 提供，
+                    * 本地 extern 的签名与头冲突，删 */
         smk_led_blink(3);
         rt_kprintf("[conn] E 计划直连 wifi 层（nm_start 后立即，不等 15s）\n");
-        r2 = wm_wifi_set_config(0, &cfg);
+        {
+            wm_wifi_config_t wcfg;
+            rt_memset(&wcfg, 0, sizeof(wcfg));
+            {
+                unsigned i;
+                for (i = 0; i + 1 < sizeof(wcfg.sta.ssid) && c->ssid[i]; i++)
+                    wcfg.sta.ssid[i] = (uint8_t)c->ssid[i];
+                for (i = 0; i + 1 < sizeof(wcfg.sta.password) && c->pwd[i]; i++)
+                    wcfg.sta.password[i] = (uint8_t)c->pwd[i];
+            }
+            r2 = wm_wifi_set_config(WM_WIFI_IF_STA, &wcfg);
+        }
         smk_led_blink(1);
         rt_kprintf("[conn]    E25 set_config ret=%d\n", r2);
         r2 = wm_wifi_connect();
