@@ -150,6 +150,17 @@ OSAL 语义逐项对照官方，或 git bisect 退化提交——但 rtt-master 
 - sem 垫片 `[sewa]/[sewd]` 无限等待追踪（保留，macsw 事件循环每拍两条）
 - `th [name]` 线程表命令（ota shell，bt_* 裸通道）
 
+### 下一步选项（按 ROI 排序，待大哥定）
+
+1. **`wifi <ssid> <pwd>` 真连**：装配链已通，连接路径（conn 线程→
+   nm_start→E 计划 fallback）还没实测。credential 请在自己串口终端里敲，
+   别过聊天/仓库
+2. **野指针腐化专攻**（当前头号阻塞）：切入口=给 `wm_os_internal_thread_create`
+   加 TCB 地址打印（对照野指针 0x20009de0 是谁家的内存），以及给
+   sem_delete 墓地补 TCB 登记（当年 r28 思路的加固版）
+3. **系统性 OSAL 对照**：当年 26 轮后的结论性建议——逐项验证
+   sem/event/mutex/queue/thread 垫片语义 vs 官方 FreeRTOS 行为
+
 ### 环境备注
 
 - 2026-12-13：`~/homelab/tmp/rtt-master` 被外部清理掉了，vendor/rt-thread
