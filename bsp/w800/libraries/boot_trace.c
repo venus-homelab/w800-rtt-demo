@@ -79,12 +79,15 @@ void bt_mark(char c)
          * ISER=0xE000E100 / ISPR=0xE000E200 / IABR=0xE000E300。 */
         /* ⚠️ 这里不能用 bt_str——非 'X' 场景下 bt_str 被 BT_TRACE_BOOT 开关静音，
          * 会一个字都不输出；用 bt_putc 逐字符打标签。 */
+        /* ispr/iabr 用 tick ISR 采样的全局值（风暴中现读寄存器会被打断打不完，
+         * 全局值一次内存读即可完成） */
+        extern volatile unsigned int g_tick_ispr, g_tick_iabr;
         bt_putc(' '); bt_putc('i'); bt_putc('s'); bt_putc('e'); bt_putc('r'); bt_putc('=');
         bt_hex(*(volatile unsigned int *)0xE000E100u);
         bt_putc(' '); bt_putc('i'); bt_putc('s'); bt_putc('p'); bt_putc('r'); bt_putc('=');
-        bt_hex(*(volatile unsigned int *)0xE000E200u);
+        bt_hex(g_tick_ispr);
         bt_putc(' '); bt_putc('i'); bt_putc('a'); bt_putc('b'); bt_putc('r'); bt_putc('=');
-        bt_hex(*(volatile unsigned int *)0xE000E300u);
+        bt_hex(g_tick_iabr);
     }
 }
 

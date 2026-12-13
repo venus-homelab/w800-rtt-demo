@@ -135,6 +135,23 @@ static volatile int g53_kicker_n = 0;   /* 活跃 kicker 计数（单实例门�
 /* 2026-12-13 resume-wifi：LED 里程碑。串口被堆取证/spam 灌满时 bt_putc 的
  * guard 会丢字符（实测 E25 三行全丢），LED 是唯一不被淹没的信道。
  * PB8 低电平亮；times=N 快闪 N 组（100ms/组）。 */
+/* PB8 三寄存器实况读报（bt_str 裸通道）：af_sel/dir/data_en/data。
+ * 用于确认 SDK 在连接过程中有没有改掉 PB8 的复用/方向（LED 无故不闪时抓现场）。 */
+static void smk_led_gpio_report(const char *tag)
+{
+    volatile unsigned int *data    = (volatile unsigned int *)0x40011400u;
+    volatile unsigned int *data_en = (volatile unsigned int *)0x40011404u;
+    volatile unsigned int *dir     = (volatile unsigned int *)0x40011408u;
+    volatile unsigned int *af      = (volatile unsigned int *)0x40011410u;
+    bt_str("\r\n[ledgpio] ");
+    bt_str(tag);
+    bt_str(" af=");   bt_hex(*af & 0x100u);
+    bt_str(" dir=");  bt_hex(*dir & 0x100u);
+    bt_str(" den=");  bt_hex(*data_en & 0x100u);
+    bt_str(" dat=");  bt_hex(*data & 0x100u);
+    bt_str("\r\n");
+}
+
 static void smk_led_blink(int times)
 {
     volatile unsigned int *data_en = (volatile unsigned int *)0x40011404u;
@@ -151,9 +168,10 @@ static void smk_led_blink(int times)
         /* 2026-12-13：忙等不用 mdelay——实测 nm_start 之后定时器系统死亡，
          * mdelay 永不返回（LED 冻住不闪、命令通道失联的根因）。
          * rt_hw_us_delay 走 CORET 忙等，不依赖调度器/定时器。 */
-        rt_hw_us_delay(400000);           /* 亮 400ms（加长：120ms 容易被漏看） */
+        rt_hw_us_delay(800000);           /* 亮 800ms（加大：不再可能看漏） */
         *data |= (1u << 8);               /* 灭 */
-        rt_hw_us_delay(200000);           /* 灭 200ms：组间分隔，便于肉眼分组 */
+        rt_hw_us_delay(400000);           /* 灭 400ms：组内分隔 */
+        rt_hw_us_delay(1500000);          /* 组间再停 1.5s：不同步骤的闪组不会混 */
     }
 }
 
@@ -257,9 +275,12 @@ static void conn_thread_entry(void *param)
      * 每步 smk_led_blink 打 PB8 标记（CORET 忙等，不依赖定时器）：
      *   1 闪=conn 线程起动  2 闪=nm_start 返回  3 闪=进入 E 计划
      *   set_config 返回再 1 闪  connect 返回再 2 闪 */
+    smk_led_gpio_report("conn-start");
     smk_led_blink(1);
+    smk_led_gpio_report("pre-nm_start");
     int ret = wm_nm_start_wifi_station(&cfg);
     smk_led_blink(2);
+    smk_led_gpio_report("post-nm_start");
     rt_kprintf("[conn] nm start ret=%d\n", ret);
     int i;
     (void)i;
@@ -271,6 +292,7 @@ static void conn_thread_entry(void *param)
          * 现在直接引 SDK 头用真实类型，memcpy 进数组。 */
         int r2;   /* set_config/connect 的真实声明已由 wm_wifi.h 提供，
                     * 本地 extern 的签名与头冲突，删 */
+        smk_led_gpio_report("pre-E-plan");
         smk_led_blink(3);
         rt_kprintf("[conn] E 计划直连 wifi 层（nm_start 后立即，不等 15s）\n");
         {
