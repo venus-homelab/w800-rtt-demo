@@ -80,6 +80,10 @@ static void led_entry(void *param)
      * 闪光无法解读；② 周期闪烁会把 phase2 的 LED 里程碑闪光（400ms）完全掩盖，
      * 且定时器死亡后本线程冻在半路，状态不可控。PB8 此后专供诊断信道。 */
     int i;
+    /* 2026-12-13：补 dir（方向）寄存器——只写 data_en 不写 dir，引脚停留在
+     * 输入模式：data 锁存值能写能读（读回验证“通过”），但物理引脚没被驱动，
+     * 灯永远不亮。GPIOB: data=+0x00 / data_en=+0x04 / dir=+0x08。 */
+    *(volatile unsigned int *)0x40011408u |= PB8_BIT;   /* PB8 = 输出 */
     PB8_DATAEN |= PB8_BIT;
     for (i = 0; i < 3; i++) {
         PB8_DATA &= ~PB8_BIT;      /* 亮 */
