@@ -229,9 +229,51 @@ NOR flash 只能 1→0 写、擦不掉。它在 0x140 > MD5 覆盖区 0xd0，**�
 **已知排除项**（别再查了）：app 镜像不压 NVS/ft（nvs@0x1F0000、ft@0x2000 都在
 app 区 0xF000-0x121000 之外）；分区表内容与落点都正确。
 
-### 下一轮选项
+### v18~v19 总根因修复 + 历史最远推进（2026-12-13 深夜，务必先读）
 
-1. **`wifi <ssid> <pwd>` 真连**：装配链已通，连接路径（conn 线程→
+**-20003 总根因（已修复；offsetof + ELF 反汇编 + 运行时指针三重验证）**：
+
+SDK 模板版 `wm_dt_hw.h`（components/wm_dt/config）与 example 构建生成版
+**字段顺序不同**：模板版 `rcc_device_name@+6`，生成版 `@+8`（irq_cfg 与
+rcc_name 前后互换）。libdriver.a 与我们的设备表数据都是生成版布局；phase2
+其他源文件经 -I 落到模板版 → **读错 2 字节**：
+
+```
+dev->hw->rcc_device_name 读出 0x65af0000 垃圾（运行时指针实锤）
+→ wm_w800_drv_hash_init 失败 → wm_drv_md5 失败
+→ [E] ptb: partition table md5 checksum error
+→ [E] nvs_pt: read pt nvs fail  → NVS 打不开
+→ set_config 返回 -20003 → 连接永不发生
+```
+
+修复：`wifi_sdk.py` 的 include 路径把 temp_node 生成设备表目录提到 SDK 模板
+目录之前。**修复后三条陈年老错（ptb md5 / nvs read / ft not found）全消失**。
+
+**v18 实测**：`set_config ret=0`、wpa ctrl 三条命令 result=0（配置链全通），
+但 AP 无关联——E 计划绕过了 nm。
+
+**v19 实测（历史最远）**：改回官方 `wm_nm_start_wifi_station` 单调用：
+
+```
+[conn] nm start ret=0
+[ctrl] REMOVE_NETWORK all / ADD_NETWORK / SET_NETWORK 0 / sae_pwe=3 /
+      STA_AUTOCONNECT 0 / SCAN_INTERVAL 1     ← 全部 result=0，无 X 风暴无断言
+```
+
+**随后静默 → 约 90s 后 WDT 咬复位 → AP 始终无记录**。即：nm 配置链全通，
+但 scan→associate→DHCP 没走完（闭源 macsw 内部），与当年 26 轮 hunt 撞的是
+同一面墙（"asso_event_callback 没触发"）。
+
+### 下一轮候选举措（按 ROI 排序）
+
+1. **ISPR 挂起位**：装配现场 ispr=0x08200000（I2S(23)+CRYPTION(27) 挂起且
+   CRYPTION 已使能）——WPA2 握手的 crypto 中断若无 handler 应答，PRF/PMK
+   派生会卡死。试：给 27/23 挂 no-op handler 或清 pending
+2. **scan 是否真跑**：SCAN_INTERVAL 1 已设但无 SCAN 命令/结果；用当年的 B
+   路线 scan_probe 直驱射频层，验证 RF 扫描本身是否工作
+3. **macsw 事件投递**：开 kicker 读的 v=事件位，看 scan 完成事件到没到 macsw
+
+### 下一轮选项（旧）：装配链已通，连接路径（conn 线程→
    nm_start→E 计划 fallback）还没实测。credential 请在自己串口终端里敲，
    别过聊天/仓库
 2. **野指针腐化专攻**（当前头号阻塞）：切入口=给 `wm_os_internal_thread_create`
