@@ -275,17 +275,31 @@ static void conn_thread_entry(void *param)
      * 每步 smk_led_blink 打 PB8 标记（CORET 忙等，不依赖定时器）：
      *   1 闪=conn 线程起动  2 闪=nm_start 返回  3 闪=进入 E 计划
      *   set_config 返回再 1 闪  connect 返回再 2 闪 */
-    /* 2026-12-13 resume-wifi：nm_start 默认跳过。v13/v14 连续两轮实证它挂住
-     * 不返回（[ledgpio] pre-nm_start 打出后再无任何输出、E 计划永远被挡在
-     * 后面），而 r25 的原始构想就是绕开 nm 直连 wifi 层。先跑纯 E 计划；
-     * 若需要 nm 路径，把下面这个 if 改成 1。 */
-    if (0) {
+    /* 2026-12-13 resume-wifi：v15~v18 用 E 计划（直连 wifi 层）验证了配置链
+     * 已修好（set_config ret=0、wpa ctrl 三条命令 result=0），但 AP 侧无关联
+     * ——E 计划绕过了 nm，而 nm 内部才包办 scan→associate→DHCP 全流程
+     * （官方例程就是单次 wm_nm_start_wifi_station 然后轮询 state）。
+     * v13/v14 nm_start 挂住不返回，怀疑正是当年断掉的 NVS/分区表链所致；
+     * 该链已修（v18），改回官方路径重测。
+     * LED：1=conn 起动，2=nm_start 返回，3=30s 观测窗结束。 */
+    smk_led_blink(1);
+    {
         int ret = wm_nm_start_wifi_station(&cfg);
         smk_led_blink(2);
         rt_kprintf("[conn] nm start ret=%d\n", ret);
-    } else {
-        rt_kprintf("[conn] skip nm_start（实测挂住不返回）→ 直接 E 计划\n");
     }
+    {
+        int i;
+        /* 观测窗 30s：不查 state（r6 铁证——连接期 nm 忙，查询死等），
+         * 窗后查一次（此时 nm 应已空闲）。 */
+        for (i = 0; i < 30; i++) rt_thread_mdelay(1000);
+        {
+            int st = wm_nm_get_wifi_station_state();
+            rt_kprintf("[conn] state after 30s = %d (0=init 2=CONNECTED 4=GOT_IP)\n", st);
+        }
+        smk_led_blink(3);
+    }
+    if (0) {
     int i;
     (void)i;
     {
