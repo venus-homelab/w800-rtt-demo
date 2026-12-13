@@ -186,6 +186,49 @@ partition_table@0xE000 / app@0xF000(0x122000) / ft@0x70000…），而我们的 
 - **X 风暴**：tick ISR 每毫秒重屏蔽无用中断（I2C/ADC/GPIO/I2S/TOUCH/PWM），
   v14/v15 未再出现 X 风暴与内存腐化（待多轮确认）
 
+### v16 分区表落点验证（2026-12-13，逐字节验证后的定论）
+
+用 ota shell 的 `dump <全地址>` 读回 XIP flash（⚠️ 注意：dump 吃裸地址，
+`dump e000` 读的是 0x0000E000 低地址映射区，必须写全 `dump 800e000`）：
+
+| 地址 | 读到 | 结论 |
+| ---- | ---- | ---- |
+| 0x0800E000 | `9f f3 f2 a1` + 完整条目 | **分区表落点正确**，与构建版 partition_table.bin 逐字节一致（magic/各条目/MD5 字段全对） |
+| 0x0800F000 | `9f ff ff a0` + "bacfb84-wifi-v15" | app 镜像头落点正确 |
+
+分区表完整解析（表在 0x0800E000，条目区 0x00-0xdf）：
+
+```
+ft             @ 0x002000  size 0x00c000
+bootloader     @ 0x002000  size 0x00c000
+partition_table@ 0x00e000  size 0x001000     ← 表自己在这
+app            @ 0x00f000  size 0x122000     ← 我们的 app 区（1.13MB）
+app_ota        @ 0x131000  size 0x0af000
+user           @ 0x1e0000? size 0x002000
+nvs            @ 0x1f0000  size 0x008000     ← NVS 在 0x081F0000，远离 app 区
+MD5 字段 @0xd0 = c31718ce5b9065398dddcfcae1d7d4d6
+```
+
+**MD5 覆盖范围已本地验证**：`md5(partition_table.bin[0:208])` 精确命中表中字段
+→ SDK 只校验条目区（0x00-0xcf），**表之后的数据不影响 MD5**。
+
+**污染发现（但不解释 md5 error）**：0x0800E140 处嵌着一个 app 镜像头
+（`9fffffa0 ... bacfb84-wifi-v15`，构建版该处是全 FF）——早前某次烧录的残留，
+NOR flash 只能 1→0 写、擦不掉。它在 0x140 > MD5 覆盖区 0xd0，**所以不是 md5
+校验失败的原因**（上一轮"落点错"的假设由此排除）。
+
+**因此 `[E] ptb: partition table md5 checksum error` 的真原因仍未明**，下一轮
+方向（按可能性排序）：
+1. SDK 读表的地址不是 0x0800E000（比如从 bootloader 传下来的指针/Img 头里的
+   字段）——在 `wm_partition_table_init` 附近加打印确认它读的基址
+2. 分区表 img 的 64 字节头（含 checksum）去了哪：flash 里 0x0800E000 直接就是
+   表 magic，说明 ROM 剥头写 payload；若 SDK 校验的是 img 头的 checksum，
+   而头不在 flash 里就会失败
+3. 用 `dump` 扫 0x0800C000-0x0800F000 看还有没有别的残留/头
+
+**已知排除项**（别再查了）：app 镜像不压 NVS/ft（nvs@0x1F0000、ft@0x2000 都在
+app 区 0xF000-0x121000 之外）；分区表内容与落点都正确。
+
 ### 下一轮选项
 
 1. **`wifi <ssid> <pwd>` 真连**：装配链已通，连接路径（conn 线程→
