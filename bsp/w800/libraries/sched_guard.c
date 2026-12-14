@@ -37,6 +37,7 @@ static void guard_dump_and_halt(const char *why, void *bad)
 {
     extern void bt_str(const char *s);
     extern void bt_hex(unsigned int v);
+    extern void bt_num(unsigned int v);
     int prio;
 
     bt_str("\r\n[SG] ");
@@ -47,6 +48,21 @@ static void guard_dump_and_halt(const char *why, void *bad)
     bt_hex((unsigned int)(rt_uintptr_t)rt_cpu_self()->current_thread);
     bt_str(" group=");
     bt_hex(rt_thread_ready_priority_group);
+
+    /* 当前线程的名字/优先级/sp */
+    if (PTR_OK(rt_cpu_self()->current_thread))
+    {
+        rt_thread_t ct = rt_cpu_self()->current_thread;
+        const char *nm = ct->parent.name ? ct->parent.name : "?";
+        int ci;
+
+        bt_str(" curname=");
+        for (ci = 0; ci < RT_NAME_MAX && nm[ci]; ci++) bt_putc(nm[ci]);
+        bt_str(" curprio=");
+        bt_num(ct->sched_thread_ctx.sched_thread_priv.current_priority);
+        bt_str(" cursp=");
+        bt_hex((unsigned int)(rt_uintptr_t)ct->sp);
+    }
 
     /* 把就绪表每一级链表的头/尾节点地址打出来——野节点进哪条链一目了然 */
     for (prio = 0; prio < RT_THREAD_PRIORITY_MAX; prio++)
@@ -59,6 +75,27 @@ static void guard_dump_and_halt(const char *why, void *bad)
         bt_hex((unsigned int)(rt_uintptr_t)l->next);
         bt_str(" t=");
         bt_hex((unsigned int)(rt_uintptr_t)l->prev);
+
+        /* 链表里第一个"线程"的字段直接读（struct rt_thread 布局：
+         * +0 name(char[RT_NAME_MAX]) / +32 sp / +80 sched_thread_ctx，
+         * 其中 current_priority 在 sched_thread_ctx+0x10）。
+         * 野节点进链时，这些字段会把它的真身抖出来。 */
+        if (PTR_OK(l->next) && l->next != l)
+        {
+            /* RTT 5.4 的就绪链节点在 sched_thread_ctx.thread_list_node */
+            rt_thread_t t = rt_container_of(
+                rt_list_entry(l->next, struct rt_sched_thread_ctx, thread_list_node),
+                struct rt_thread, sched_thread_ctx);
+            const char *nm = t->parent.name ? t->parent.name : "?";
+            int ci;
+
+            bt_str(" first=");
+            for (ci = 0; ci < RT_NAME_MAX && nm[ci]; ci++) bt_putc(nm[ci]);
+            bt_str(" sp=");
+            bt_hex((unsigned int)(rt_uintptr_t)t->sp);
+            bt_str(" prio=");
+            bt_num(t->sched_thread_ctx.sched_thread_priv.current_priority);
+        }
     }
 
     bt_str("\r\n[SG] halt\r\n");
