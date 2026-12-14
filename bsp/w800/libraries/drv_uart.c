@@ -111,6 +111,13 @@ static void uart_rx_thread_entry(void *parameter)
     }
 }
 
+#ifndef RT_USING_FINSH
+/* 无 finsh 时不起 RX 轮询线程：ota 线程的 bt_getc_timeout 独占 RX 通道。
+ * 2026-12-14 实测教训：uart0_rx 轮询线程和 ota 线程抢 FIFO，命令首字节
+ * 常被 finsh 吃掉（症状：命令变成 "ifi xxx"、wifi 触发不了连接）。 */
+#define UART_RX_POLL_FINSH_ONLY 1
+#endif
+
 int rt_hw_uart_init(void)
 {
     /* 逐字段赋值（不用 RT_SERIAL_CONFIG_DEFAULT 复合字面量：8 个成员里有位域，
@@ -148,9 +155,11 @@ int rt_hw_uart_init(void)
  */
 static int uart_rx_poll_init(void)
 {
+#ifndef UART_RX_POLL_FINSH_ONLY
     rt_thread_init(&uart_rx_thread, "uart0_rx", uart_rx_thread_entry, RT_NULL,
                    uart_rx_stack, sizeof(uart_rx_stack), 20, 10);
     rt_thread_startup(&uart_rx_thread);
+#endif
 
     return 0;
 }
