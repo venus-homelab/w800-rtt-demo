@@ -423,6 +423,24 @@ wm_os_status_t wm_os_internal_sem_create(wm_os_sem_t **sem, uint32_t cnt)
  * 墓地活 5s——窗口内旧句柄的全部操作都落在活对象上（安全），idle 线程
  * （线程语境，rt_sem_delete 不能在 ISR 调）到期再真删。 */
 #define SMK_SEM_GY_N 8
+/* 2026-12-14：删除前给 IPC 对象“下毒”。
+ * 根因（X 风暴/野指针就绪表的最终解释）：rt_sem_delete 只把对象从链上摘掉并
+ * rt_free，**内存里的 type 字段仍是 2(RT_Object_Class_Semaphore)**。blob 的
+ * ctrl_iface 每命令 create/delete sem，存在迟到 release/acquire 的路径踩到
+ * 这块已释放内存——我们的防呆检查（type==2）依然通过 → rt_sem_release 把
+ * 垃圾块挂上 sem 等待链表 → 野指针进 rt_thread_priority_table（X 现场
+ * to_thread=0x2000a028 实锤，与当年 r28 同签名，墓地只是把时间窗从 0s 推到
+ * 5s，没根治）。
+ * 下毒：删除前把 type 改成非 Semaphore 的未知类，迟到的调用会被防呆拦下
+ * （返回幂等 SUCCESS），不再踩释放内存。所有 IPC 删除路径统一走它。 */
+static void smk_ipc_poison_and_delete(void *obj)
+{
+    if (obj == RT_NULL) return;
+    /* type 在 rt_object 头部（与 rt_device/rt_thread 同布局）*/
+    ((struct rt_object *)obj)->type = RT_Object_Class_Unknown;
+    rt_sem_delete((rt_sem_t)obj);   /* sem/mutex/event 的 delete 同走 ipc 链表 */
+}
+
 static struct { rt_sem_t sem; rt_tick_t t_del; } smk_sem_gy[SMK_SEM_GY_N];
 static volatile int smk_sem_gy_n = 0;
 
@@ -437,7 +455,7 @@ static void smk_sem_gy_reap(void)
             smk_sem_gy[k] = smk_sem_gy[smk_sem_gy_n - 1];
             smk_sem_gy_n--;
             rt_hw_interrupt_enable(lv);
-            rt_sem_delete(dead);
+            smk_ipc_poison_and_delete(dead);   /* 下毒后再删，堵迟到释放 */
             lv = rt_hw_interrupt_disable();
         }
     }
@@ -655,7 +673,10 @@ wm_os_status_t wm_os_internal_mutex_create(wm_os_mutex_t **mutex)
 
 wm_os_status_t wm_os_internal_mutex_delete(wm_os_mutex_t mutex)
 {
-    return rt_mutex_delete((rt_mutex_t)mutex) == RT_EOK ? WM_OS_SUCCESS : WM_OS_FAIL;
+    /* 2026-12-14：与 sem 同款下毒删除（迟到的 acquire/release 踩释放内存
+     * = 野指针进就绪表的另一条路径） */
+    smk_ipc_poison_and_delete((void *)mutex);
+    return WM_OS_SUCCESS;
 }
 
 wm_os_status_t wm_os_internal_mutex_acquire(wm_os_mutex_t mutex, uint32_t wait_time)
@@ -810,7 +831,9 @@ wm_os_status_t wm_os_internal_event_delete(wm_os_event_t event)
         if (g_ev_pool[i] == (rt_event_t)event) return WM_OS_SUCCESS;
     if ((rt_event_t)event == g_ev_fallback_isr) return WM_OS_SUCCESS;
     if ((rt_event_t)event == g_ev_fallback) return WM_OS_SUCCESS;
-    return rt_event_delete((rt_event_t)event) == RT_EOK ? WM_OS_SUCCESS : WM_OS_FAIL;
+    /* 2026-12-14：下毒删除（防迟到 send/get 踩释放内存）*/
+    smk_ipc_poison_and_delete((void *)event);
+    return WM_OS_SUCCESS;
 }
 
 /* blob 句柄失效时的共享 fallback event（治标：让 WiFi 等待/通知闭环先跑通；
