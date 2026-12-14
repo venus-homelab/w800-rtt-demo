@@ -61,18 +61,11 @@ extern int wm_os_internal_task_create(wm_os_task_t *task, const char *name,
 
 /* B 路线的 scan 直驱（2026-12-11 深夜）：绕过 nm 状态机的 sync 等待，
  * 直接扫射频层。AP record 结构按 wm_wifi_types.h 手工对齐（bssid[6] 起）。 */
-struct smk_ap_record {
-    unsigned char bssid[6];
-    unsigned char reserved[2];
-    char ssid[33];
-    unsigned char channel;
-    signed char   rssi;
-};
-struct smk_scan_cfg {
-    int  scan_type;      /* 0=active */
-    struct { int min; int max; } scan_time;
-    unsigned char home_chan_dwell_time;
-};
+/* 2026-12-14：删掉这里的 smk_ap_record/smk_scan_cfg 手工结构体——
+ * 与 SDK 真实结构逐字段错位（ssid 差 2 字节、channel/rssi 差更多），
+ * wm_wifi_scan_start 收到的 bssid/freq 是栈垃圾（实测 SCAN 命令
+ * bssid=9C:4F:00:00:00:00 freq=6000 result=-2 被拒）。
+ * 现在直接用 wm_wifi.h 的 wm_wifi_scan_config_t / wm_wifi_ap_record_t。 */
 
 /* 参数闭环探针前向声明（定义在文件尾） */
 static void param_probe_entry(void *p);
@@ -1032,7 +1025,7 @@ static void param_probe_entry(void *p)
 /* B 路线：scan 直驱——wifi 命令带 "scan" 参数时跑（nm sync 死等的绕行验证） */
 void scan_probe(void)
 {
-    struct smk_scan_cfg cfg;
+    wm_wifi_scan_config_t cfg;
     unsigned short n = 0;
     int ret, i;
 
@@ -1046,9 +1039,9 @@ void scan_probe(void)
     }
 
     rt_memset(&cfg, 0, sizeof(cfg));
-    cfg.scan_type = 0;              /* active */
-    cfg.scan_time.min = 100;
-    cfg.scan_time.max = 200;
+    cfg.scan_type = WM_WIFI_SCAN_TYPE_ACTIVE;
+    cfg.scan_time.active.min = 100;
+    cfg.scan_time.active.max = 200;
     cfg.home_chan_dwell_time = 20;
 
     /* 2026-12-11: VIC 诊断（B 路线 continued）——MAC IRQ(1) 的使能/激活/挂起位 */
@@ -1084,14 +1077,14 @@ void scan_probe(void)
     if (n == 0) { rt_kprintf("\r\n[SCAN] timeout no APs\n"); return; }
 
     {
-        static struct smk_ap_record aps[16];
+        static wm_wifi_ap_record_t aps[16];
         unsigned short cnt = n;
         rt_memset(aps, 0, sizeof(aps));
         ret = wm_wifi_scan_get_ap_records(&cnt, aps);
         rt_kprintf("\r\n[SCAN] records ret=%d got=%u\n", ret, cnt);
         for (i = 0; i < cnt && i < 16; i++) {
             rt_kprintf("[SCAN] AP[%d] ch=%u rssi=%d ssid=%s mac=%02x:%02x:%02x:%02x:%02x:%02x\n",
-                       i, aps[i].channel, aps[i].rssi, aps[i].ssid,
+                       i, aps[i].primary, aps[i].rssi, aps[i].ssid,
                        aps[i].bssid[0], aps[i].bssid[1], aps[i].bssid[2],
                        aps[i].bssid[3], aps[i].bssid[4], aps[i].bssid[5]);
         }
