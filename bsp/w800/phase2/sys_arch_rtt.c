@@ -203,7 +203,8 @@ err_t sys_mbox_trypost_fromisr(sys_mbox_t *mbox, void *msg)
 
 u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
 {
-    rt_err_t ret;
+    rt_ssize_t ret;    /* v101：rt_mq_recv 成功返字节数(4)不是 RT_EOK(0)——
+                        * 当年 queue_receive 踩过同一坑（[qrecv] e=4 实锤） */
     rt_int32_t to;
     void *dummy;
 
@@ -213,7 +214,7 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
     to = (timeout == 0) ? RT_WAITING_FOREVER : (rt_int32_t)timeout;
 
     ret = rt_mq_recv((rt_mq_t)*mbox, msg, sizeof(void *), to);
-    if (ret != RT_EOK) {
+    if (ret < 0) {          /* v101：<0 = 超时/错误；>=0 = 收到字节数 = 成功 */
         *msg = RT_NULL;
         return SYS_ARCH_TIMEOUT;
     }
