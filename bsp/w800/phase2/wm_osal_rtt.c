@@ -184,6 +184,15 @@ void wdt_setup_30s(void)
         extern int wm_log_set_vprintf(int (*user_vprintf)(const char *, va_list));
         wm_log_set_vprintf(smk_log_vprintf);
     }
+    /* v97：SDK 日志级别开到 DEBUG（默认 3=INFO）。通道修好后（v94：输出走
+     * RTT 控制台 FIFO、不再有 tx_polling 自旋）可以安全看全网日志——
+     * nm/wpa/macsw/lwip 的状态机决策全部可见，直接定位"nm 卡在等哪条
+     * 消息"。注意：量很大，115200 下会拖慢系统；定位后调回 INFO。 */
+    {
+        extern int wm_log_set_level(int level);
+        wm_log_set_level(4 /* WM_LOG_LEVEL_DEBUG */);
+        rt_kprintf("[os] sdk log level -> DEBUG\n");
+    }
     SMK_WDT_INTCLR = 1u; SMK_WDT_LOAD = SMK_WDT_LOAD30; SMK_WDT_CTRL = 3u;
     /* G-37：boot 最早（非 ISR）预填 ISR 事件池——wpa eloop 的懒事件创建经
      * MAC ISR 进来，rt_event_create 在 ISR 禁用会断言炸流程 */
