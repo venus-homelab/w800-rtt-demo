@@ -124,7 +124,6 @@ static void components_init_walk(void)
  * rev5：kicker 提前到装配完成即起（不等 wifi 命令）——抓"谁在 t=X 调
  * sleep"（f 0→1 的时刻=睡眠触发实锤，对照官方 PM 定时器 10s 假设），
  * 并打 d30 野句柄原始值（sa，bt_hex）看它到底是什么。 */
-static volatile int g53_kicker_n = 0;   /* 活跃 kicker 计数（单实例门闩） */
 /* 2026-12-13 resume-wifi：LED 里程碑。串口被堆取证/spam 灌满时 bt_putc 的
  * guard 会丢字符（实测 E25 三行全丢），LED 是唯一不被淹没的信道。
  * PB8 低电平亮；times=N 快闪 N 组（100ms/组）。 */
@@ -168,98 +167,11 @@ static void smk_led_blink(int times)
     }
 }
 
-static void g53_rf_kicker_entry(void *param)
-{
-    extern void *smk_task_find_param(const char *name);
-    extern void bt_str(const char *s);
-    extern void bt_hex(unsigned int v);
-    extern void bt_num(unsigned int v);
-    extern void bt_mark(char c);
-    extern volatile unsigned char g_ota_busy;
-    extern unsigned int g_conn_t0;
-    void *ctx = RT_NULL;
-    int have_ctx = 0, i, n = 0;
-    (void)param;
-    rt_kprintf("[rf53k] entry (probe-only)\n");
-    for (i = 0; i < 40 && !have_ctx; i++) {
-        ctx = smk_task_find_param("macsw");
-        if (ctx) have_ctx = 1;
-        else {
-            rt_thread_mdelay(500);
-            if ((i % 10) == 9) bt_mark('w');   /* r7 卡等 ctx 取证：5s 一个 */
-        }
-    }
-    rt_kprintf("[rf53k] start ctx=%p\n", ctx);
-    while (1) {
-        /* r23：psa 恢复（与 r22 事件位 probe 同开）——r22 铁证：连接期
-         * f=1（RF 睡）且 v=0（事件位恒 0，auth 事件没到 macsw→auth 帧不发
-         * →AP reason 6）。psa 反汇编第一行=睡标志判（醒着 no-op 无害），
-         * 睡着时 hw_wake_up 清 d48+rf_reinit 恢复中断链→事件应开始投递。 */
-        if (rt_tick_get() > 8000u && have_ctx) {
-            extern int tls_wl_power_save_awake(int a, void *ctx);
-            tls_wl_power_save_awake(0, ctx);
-        }
-        /* r24：select 缺口解锁——事件投递链=eloop_register_timeout(0,0)
-         * →eloop_run 的 select()（wpa 线程）；MAC ISR 注册的 0 延迟事件
-         * 无法唤醒入睡的 select → v=0 事件积压。每拍发一条 wpa ctrl
-         * PING（send_to_ctrl_iface 全路径、无害探活）→ select 醒 →
-         * 积压事件涌出 → v 应变非 0。wifi_send_wpa_ctrl_iface=wm_wifi
-         * 库导出封装（ELF 0x0801ce30：type 必须 1，cmd 透传）。 */
-        {
-            /* wifi_send_wpa_ctrl_iface 是 libmacsw 局部符号（t，外部不可见），
-             * 其封装体=r0==1 校验+透传——直调全局符号 send_to_*
-             * （签名从封装反汇编推出：r0=type(1)/r1=cmd/r2=extra(NULL)）。 */
-            extern int send_to_wpa_supplicant_ctrl_iface(int type, const char *cmd, void *extra);
-            send_to_wpa_supplicant_ctrl_iface(1, "PING", RT_NULL);
-        }
-        if (have_ctx) {
-            /* G-38/G-39 纪律：野句柄读前双门控（SRAM 范围+type==2） */
-            volatile unsigned char *flagp =
-                (volatile unsigned char *)((char *)ctx + 0xd48);
-            void *sem = *(void **)((char *)ctx + 0xd30);
-            unsigned int sa = (unsigned int)(rt_uintptr_t)sem;
-            unsigned char type = 0;
-            unsigned int semval = 0xDEADu;
-            if (sa >= 0x20000000u && sa < 0x20048000u) {
-                type = ((struct rt_object *)sem)->type & 0x7Fu;
-                if (type == 2)   /* RT_Object_Class_Semaphore */
-                    semval = ((struct rt_semaphore *)sem)->value;
-            } else {
-                type = 0xFF;     /* 指针在 SRAM 外=野句柄实锤 */
-            }
-            /* 2026-12-13 resume-wifi：每拍寄存器快照全关。实测这些 bt_* 快照
-             * （f/a/c/s/v）与 macsw blob 日志叠加后串口被灌满，真正的装配链
-             * 输出反而被淹没，且 bt_str 短临界区写 FIFO 在高频下丢字。
-             * 语义（psa+PING）保留；现场取证改用 `th` 命令按需 dump。
-             * 2026-12-13 注：未初始化变量 semval/sa/flagp 仍照原样计算（pure
-             * read，留作编译通过），只是不再输出。 */
-            (void)flagp; (void)sa; (void)semval; (void)type;
-        }
-        n++;
-        if ((n % 15) == 0) rt_kprintf("[rf53k] alive n=%d\n", n);
-        rt_thread_mdelay(2000);
-    }
-}
 static void conn_thread_entry(void *param)
 {
     struct conn_cfg_ { char ssid[33]; char pwd[65]; };
     struct conn_cfg_ *c = (struct conn_cfg_ *)param;
     struct { const char *ssid; const char *pwd; } cfg = { c->ssid, c->pwd };
-    /* G-53：nm_start 同步阻塞期间唤醒必须有人在打 → 先起 RF kicker */
-    {
-        rt_thread_t k;
-        if (g53_kicker_n == 0) {
-            k = rt_thread_create("rfk", g53_rf_kicker_entry, RT_NULL,
-                                 2048, 9, 10);
-            if (k) {
-                g53_kicker_n++;
-                rt_thread_startup(k);
-                rt_kprintf("[rf53k] spawn ok k=%p\n", (void *)k);
-            } else {
-                rt_kprintf("[rf53k] spawn FAIL (no RF wake!)\n");
-            }
-        }
-    }
     /* 2026-12-13 resume-wifi（深夜关键修正）：nm_start 返回后【立即】E 计划，
      * 不再等 15s。实测：wm_nm_start_wifi_station 占用 nm 期间定时器系统死亡
      * ——LED 冻住不闪、ota 命令通道失联（bt_getc 之后的 mdelay(10) 永不返回）、
@@ -276,6 +188,13 @@ static void conn_thread_entry(void *param)
      * 该链已修（v18），改回官方路径重测。
      * LED：1=conn 起动，2=nm_start 返回，3=30s 观测窗结束。 */
     smk_led_blink(1);
+    /* v46：官方保活——WM_WIFI_PS_NONE（射频不睡）。关联期 RF 沉睡是
+     * "nm 长期 CONNECTING 最终 reason 1 断开"的根因候选；这是官方 API
+     * （wm_wifi.h:330），替代 v43/v45 的 blob 黑魔法探针（那两条都炸）。 */
+    {
+        int psr = wm_wifi_set_ps(WM_WIFI_PS_NONE);
+        rt_kprintf("[conn] set_ps(NONE) ret=%d\n", psr);
+    }
     {
         int ret = wm_nm_start_wifi_station(&cfg);
         smk_led_blink(2);
@@ -687,20 +606,6 @@ void smoke_entry(const char *ssid, const char *pwd)
     /* G-53 rev6：取证 kicker 提到 smoke 入口——boot 自动装配首调即起
      * （rev5 放 15 步太晚：15 在 wifi 命令处理内，睡眠翻转时刻抓不到）。
      * 门闩 n==0 防重复 spawn。 */
-    {
-        rt_thread_t k;
-        if (g53_kicker_n == 0) {
-            k = rt_thread_create("rfk", g53_rf_kicker_entry, RT_NULL,
-                                 2048, 9, 10);
-            if (k) {
-                g53_kicker_n++;
-                rt_thread_startup(k);
-                rt_kprintf("[rf53k] boot-probe spawn ok\n");
-            } else {
-                rt_kprintf("[rf53k] boot-probe spawn FAIL\n");
-            }
-        }
-    }
 
     if (assembled) {
         /* 已装配过：只发连接请求（重复 init 大多防重入，但没必要再走） */

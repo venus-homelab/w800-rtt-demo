@@ -295,15 +295,6 @@ wm_os_status_t wm_os_internal_task_create(wm_os_task_t *task, const char *name,
         rt_free(w); return WM_OS_FAIL;
     }
     if (task != RT_NULL) *task = (wm_os_task_t)w;
-    /* 2026-12-11: 排查打点（定位后删）——全量 task 创建打印。
-     * wpa task 的 param=task_arg（libwpa 的 wm_heap 8B 块）：
-     * [0]=sync_sem [1]=global。sem_release 读到垃圾 → 对比本打印可知
-     * 是"传入即坏"还是"传入后被踩"。 */
-    {
-        unsigned *dp = (unsigned *)param;
-        rt_kprintf("[taskc] name=%s param=%p [0]=%08x [1]=%08x stk=%u\n",
-                   name ? name : "?", param, dp[0], dp[1], stk_size);
-    }
     return WM_OS_SUCCESS;
 }
 
@@ -344,8 +335,13 @@ wm_os_status_t wm_os_internal_task_resume(wm_os_task_t task)
 
 wm_os_task_t wm_os_internal_task_id(void)
 {
-    rt_thread_t self = rt_thread_self();
-    return self ? (wm_os_task_t)self->user_data : RT_NULL;
+    /* 2026-12-14 v42：语义对齐 FreeRTOS——xTaskGetCurrentTaskHandle()
+     * 返回 TCB 指针本身。旧实现返回 self->user_data（我们的调试包装 w，
+     * 仅 16 字节）；任何把 task_id() 返回值再喂给 task/sem/thread API 的
+     * 调用方（蓝牙 k_current_get 等）都会把包装块当线程结构解引用 →
+     * 越界写正好能命中 thread_list_node(+80)/init_tick(+100) 一带
+     * （v41 现场 p0.next=0x30/NULL 的候选形状之一）。改为线程指针本身。 */
+    return (wm_os_task_t)rt_thread_self();
 }
 
 wm_os_sched_state_t wm_os_internal_task_schedule_state(void)
@@ -402,8 +398,6 @@ wm_os_status_t wm_os_internal_sem_create(wm_os_sem_t **sem, uint32_t cnt)
     rt_sem_t s;
     if (sem == RT_NULL) return WM_OS_INVALID;
     s = rt_sem_create("wms", (rt_uint16_t)cnt, RT_IPC_FLAG_FIFO);
-    rt_kprintf("[semcreate] sem=%p cnt=%u slots=%p caller=%p\n",
-               (void *)s, cnt, (void *)sem, __builtin_return_address(0)); /* 排查打点 */
     if (s == RT_NULL) return WM_OS_FAIL;
     if (smk_sem_tab_n < SMK_SEM_TAB) {
         smk_sem_tab[smk_sem_tab_n].sem = s;
@@ -492,8 +486,6 @@ wm_os_status_t wm_os_internal_sem_acquire(wm_os_sem_t sem, uint32_t wait_time)
     unsigned char type = 0;
     if (sem) type = ((struct rt_object *)sem)->type & 0x7Fu;
     if (sem == RT_NULL || type != 2 /* RT_Object_Class_Semaphore */) {
-        rt_kprintf("[semacq] BAD sem=%p type=%02x wt=%u\n",
-                   (void *)sem, type, wait_time);
         return (wait_time == WM_OS_WAIT_TIME_MAX) ? WM_OS_FAIL : WM_OS_TIMEOUT;
     }
     if (rt_interrupt_get_nest() > 0) {
@@ -515,20 +507,13 @@ wm_os_status_t wm_os_internal_sem_acquire(wm_os_sem_t sem, uint32_t wait_time)
      * （G-8/G-9 老鬼）在 r20 WDT 自愈下表现为每 150s 一轮复位循环。
      * 30s 超时让 blob 走错误路径而非拖死系统（全垫片 sem 等待统一上限）。 */
     {
-        /* 2026-12-13 resume-wifi：无线等待是"永久卡死"高危形态（wm_wifi_init 的
-         * sync sem 就是这类），进出各打一条：哪条线程卡在哪个 sem 上一目了然。
-         * 有限等待调用极频繁（eloop/wpa 定时器），不打印防刷屏。 */
-        int forever = (wait_time == WM_OS_WAIT_TIME_MAX);
+        /* RTT 适配（保留，非创可贴）：官方语义是 portMAX_DELAY 真无限等待；
+         * 但 SDK 的 hw_sleep 链有 sem 死等前科（G-8/G-9 老鬼：永久卡死只能
+         * 等 WDT 咬），故 FOREVER 仍截到 30s——静默截断，无打印（40 轮诊断
+         * 打点已全部拆除）。有限等待不做任何改动。 */
         uint32_t wt = wait_time;
-        if (forever) {
-            wt = 30000u;   /* 30s 上限（tick=ms） */
-            rt_kprintf("[sewa] FOREVER th=%s sem=%p\n",
-                       rt_thread_self() ? rt_thread_self()->parent.name : "?",
-                       (void *)sem);
-        }
+        if (wt == WM_OS_WAIT_TIME_MAX) wt = 30000u;
         e = rt_sem_take((rt_sem_t)sem, WM_TICKS(wt));
-        if (forever)
-            rt_kprintf("[sewd] ret=%d sem=%p\n", (int)e, (void *)sem);
     }
     if (e == RT_EOK)     return WM_OS_SUCCESS;
     if (e == -RT_ETIMEOUT) return WM_OS_TIMEOUT;
@@ -553,93 +538,15 @@ wm_os_status_t wm_os_internal_sem_release(wm_os_sem_t sem)
     unsigned char type = 0;
     if (sem) type = ((struct rt_object *)sem)->type & 0x7Fu;
     if (sem == RT_NULL || type != 2 /* RT_Object_Class_Semaphore */) {
-        /* G-39：只打一行即返回。G-38 实测：下面的 [G2]/[G1] 深潜诊断（rt_thread_find
-         * 遍历对象链表 + 多处裸解引用）在系统已腐败时会把自己焊死（打到一半
-         * WDT 咬）——诊断本身成了不稳定源。deeper dive 留待内存腐败根因战时再开。 */
-        rt_kprintf("[semrel] BAD sem=%p type=%02x ret=%p\n",
-                   (void *)sem, type, __builtin_return_address(0));
         return WM_OS_SUCCESS;
     }
-    if (0) {
-        {
-            rt_thread_t sf = rt_thread_self();
-            if (sf) {
-                unsigned int *sp = (unsigned int *)sf;
-                int k;
-                rt_kprintf("[G2] self=%p name=%.12s param=%p\n",
-                           (void *)sp, (const char *)sf, (void *)sf->parameter);
-                for (k = 0; k < 24; k += 4)
-                    rt_kprintf("[G2] +%02x: %08x %08x %08x %08x\n", k * 4,
-                               sp[k], sp[k+1], sp[k+2], sp[k+3]);
-                if ((unsigned int *)sf->parameter) {
-                    unsigned int *sta = (unsigned int *)sf->parameter;
-                    rt_kprintf("[G2] self_task_arg=%p [0]=%08x [1]=%08x\n",
-                               (void *)sta, sta[0], sta[1]);
-                }
-            }
-            rt_thread_t wt = rt_thread_find("wpa_supplicant");
-            if (wt) {
-                unsigned int *p = (unsigned int *)wt;
-                int i;
-                rt_kprintf("[G1] wpa_thread=%p name=%.12s\n", (void *)p, (const char *)wt);
-                for (i = 0; i < 24; i += 4)
-                    rt_kprintf("[G1]  +%02x: %08x %08x %08x %08x\n", i * 4,
-                               p[i], p[i+1], p[i+2], p[i+3]);
-                /* 再 dump parameter 指向的前 32B（task_arg 内容= [0]sync_sem [1]global） */
-                if ((unsigned int *)wt->parameter) {
-                    unsigned int *ta = (unsigned int *)wt->parameter;
-                    rt_kprintf("[G1]  task_arg=%p [0]=%08x [1]=%08x\n",
-                               (void *)ta, ta[0], ta[1]);
-                }
-            } else {
-                rt_kprintf("[G1] wpa_supplicant thread NOT FOUND\n");
-            }
-        }
-        return WM_OS_SUCCESS;
-    }
-    /* G-20：释放计数+最近释放者（登记表内）——抓"eloop sem 被谁 hammer"
-     * （wpa rt=5 忙轮询饿死 ota rt=4 的四连实证，本探针一发定性） */
+    /* 登记表释放计数（cli `sem` 子命令消费）——纯记账，无打印 */
     {
         int ti;
         for (ti = 0; ti < smk_sem_tab_n; ti++) {
             if (smk_sem_tab[ti].sem == (void *)sem) {
                 smk_sem_tab[ti].rel_cnt++;
                 smk_sem_tab[ti].rel_caller = __builtin_return_address(0);
-                /* G-23rev4：ctrl 同步块首释放取证——**块基址=创建时登记的槽位
-                 * （slot-8），sem 句柄是 RTT 堆对象、与块无关（rev3 读到
-                 * rt_sem 内部字段的教训）**。块={cmd*,reply*,sem,result}。 */
-                if (smk_sem_tab[ti].rel_cnt <= 3 && smk_sem_tab[ti].slot) {
-                    unsigned char *blk = (unsigned char *)smk_sem_tab[ti].slot - 8;
-                    unsigned int cmdp = *(unsigned int *)(blk + 0);
-                    unsigned int repp = *(unsigned int *)(blk + 4);
-                    int res = *(int *)(blk + 12);
-                    extern void bt_str(const char *s);
-                    extern void bt_num(unsigned int v);
-                    int k;
-                    bt_str("\r\n[ctrl] cmd=");
-                    if (((cmdp >> 24) == 0x08 || (cmdp >> 24) == 0x20) && cmdp) {
-                        for (k = 0; k < 40; k++) {
-                            char c = ((const char *)cmdp)[k];
-                            if (c == 0 || c < 32 || c > 126) break;
-                            bt_str((const char[]){c, 0});
-                        }
-                    } else {
-                        bt_hex(cmdp);
-                    }
-                    bt_str(" | reply=");
-                    if (((repp >> 24) == 0x08 || (repp >> 24) == 0x20) && repp) {
-                        for (k = 0; k < 40; k++) {
-                            char c = ((const char *)repp)[k];
-                            if (c == 0 || c < 32 || c > 126) break;
-                            bt_str((const char[]){c, 0});
-                        }
-                    } else {
-                        bt_hex(repp);
-                    }
-                    bt_str(" | result=");
-                    bt_num((unsigned)res);
-                    bt_str("\r\n");
-                }
                 break;
             }
         }
@@ -665,7 +572,6 @@ wm_os_status_t wm_os_internal_mutex_create(wm_os_mutex_t **mutex)
     rt_mutex_t m;
     if (mutex == RT_NULL) return WM_OS_INVALID;
     m = rt_mutex_create("wmm", RT_IPC_FLAG_FIFO);
-    rt_kprintf("[mxcreate] mx=%p caller=%p\n", (void *)m, __builtin_return_address(0)); /* 排查打点 */
     if (m == RT_NULL) return WM_OS_FAIL;
     *mutex = (wm_os_mutex_t)m;
     return WM_OS_SUCCESS;
@@ -695,7 +601,6 @@ wm_os_status_t wm_os_internal_mutex_release(wm_os_mutex_t mutex)
     unsigned char type = 0;
     if (mutex) type = ((struct rt_object *)mutex)->type & 0x7Fu;
     if (mutex == RT_NULL || type != 3 /* RT_Object_Class_Mutex */) {
-        rt_kprintf("[mxrel] BAD mx=%p type=%02x → ignored\n", (void *)mutex, type);
         return WM_OS_SUCCESS;
     }
     return rt_mutex_release((rt_mutex_t)mutex) == RT_EOK ? WM_OS_SUCCESS : WM_OS_FAIL;
@@ -717,7 +622,6 @@ wm_os_status_t wm_os_internal_queue_create_ex(wm_os_queue_t **queue, uint32_t it
     rt_mq_t q;
     if (queue == RT_NULL) return WM_OS_INVALID;
     q = rt_mq_create("wmq", item_size, queue_size, RT_IPC_FLAG_FIFO);
-    rt_kprintf("[qcreate] q=%p item=%u cnt=%u\n", (void *)q, item_size, queue_size); /* 排查打点 */
     if (q == RT_NULL) return WM_OS_FAIL;
     *queue = (wm_os_queue_t)q;
     return WM_OS_SUCCESS;
@@ -733,17 +637,20 @@ wm_os_status_t wm_os_internal_queue_delete(wm_os_queue_t queue)
 
 wm_os_status_t wm_os_internal_queue_send(wm_os_queue_t queue, void *msg)
 {
-    /* 2026-12-11: mq 断言排查（定位后删）——全量打印 + 对象类型核对 */
-    {
-        unsigned char type = 0;
-        if (queue) type = ((struct rt_object *)queue)->type & 0x7Fu; /* 借用对象头（消息队列即 ipc 对象） */
-        rt_kprintf("[qsend] q=%p type=%02x isr=%d\n", (void *)queue, type, rt_interrupt_get_nest());
-    }
-    return rt_mq_send((rt_mq_t)queue, &msg, sizeof(void *)) == RT_EOK ? WM_OS_SUCCESS : WM_OS_FAIL;
+    /* 语义对齐官方（wm_osal.c:937 实锤）：xQueueSend(..., 0) —— 0 超时，
+     * 队列满立即返回 ERROR，绝不挂起。RTT 的 rt_mq_send 无超时版且默认
+     * 永久阻塞——旧实现让 nm 队列满时 conn 线程永久 park（实测 conn 线程
+     * stat=4 卡在 wm_nm_start_wifi_station 内、"nm start ret" 打印永不
+     * 出现的总根因）。改用 rt_mq_send_wait(..., 0)。 */
+    return rt_mq_send_wait((rt_mq_t)queue, &msg, sizeof(void *), 0) == RT_EOK
+           ? WM_OS_SUCCESS : WM_OS_FAIL;
 }
 
 wm_os_status_t wm_os_internal_queue_send_to_front(wm_os_queue_t queue, void *msg)
-{
+{   /* 官方 xQueueSendToFront(...,0)：插队 + 0 超时。rt_mq_urgent 仅阻塞版，
+     * 先判满（entry>=max_msgs）再发，满则直接 FAIL（同官方语义）。 */
+    struct rt_messagequeue *mq = (struct rt_messagequeue *)queue;
+    if (mq->entry >= mq->max_msgs) return WM_OS_FAIL;
     return rt_mq_urgent((rt_mq_t)queue, &msg, sizeof(void *)) == RT_EOK ? WM_OS_SUCCESS : WM_OS_FAIL;
 }
 
@@ -799,18 +706,15 @@ wm_os_status_t wm_os_internal_event_create(wm_os_event_t **event)
     if (rt_interrupt_get_nest() > 0) {
         /* ISR 上下文：从预建池 RoundRobin 发句柄（rt_event_create 在 ISR 禁用） */
         if (!g_ev_pool_ready) {
-            rt_kprintf("[evcreate] ISR but pool empty!\n");
             return WM_OS_FAIL;
         }
         e = g_ev_pool[g_ev_pool_idx % EV_POOL_N];
         g_ev_pool_idx++;
-        rt_kprintf("[evcreate] ISR pool ev=%p idx=%d\n", (void *)e, g_ev_pool_idx);
         *event = (wm_os_event_t)e;
         return WM_OS_SUCCESS;
     }
     ev_pool_fill();   /* 非 ISR：顺带补满池（装配期各路径都会过） */
     e = rt_event_create("wme", RT_IPC_FLAG_FIFO);
-    rt_kprintf("[evcreate] ev=%p caller=%p\n", (void *)e, __builtin_return_address(0)); /* 排查打点 */
     if (e == RT_NULL) return WM_OS_FAIL;
     *event = (wm_os_event_t)e;
     return WM_OS_SUCCESS;
@@ -868,8 +772,6 @@ wm_os_status_t wm_os_internal_event_get(wm_os_event_t *event, uint32_t wait_even
         if (event) type = ((struct rt_object *)event)->type & 0x7Fu;
         if (event == RT_NULL || type != 4 /* RT_Object_Class_Event */) {
             g_ev_bad_cnt++;
-            if (g_ev_bad_cnt % 100 == 1)
-                rt_kprintf("[evget] fallback #%d bad=%p type=%02x\n", g_ev_bad_cnt, (void *)event, type);
             event = (wm_os_event_t)ev_ensure_fallback();
             if (event == RT_NULL) return WM_OS_TIMEOUT;
         }
@@ -1067,12 +969,6 @@ void *wm_os_internal_malloc(size_t size)
     p = wm_heap_caps_alloc_tracing((unsigned int)size, 0, "osal_malloc", 0);
     if (p) {
         wm_rtt_alloc_cnt++;
-        /* 2026-12-11: 排查打点（wpa task_arg 追捕，定位后删）——
-         * 打印每次 SDK 侧 malloc 的地址+尺寸+前 16 字初始内容。
-         * wpa_supplicant_init 的 sizeof(wpas_task_arg)=8B 分配一眼可辨。 */
-        rt_kprintf("[osm] a=%p sz=%u d0=%08x d1=%08x\n",
-                   p, (unsigned)size,
-                   ((unsigned *)p)[0], ((unsigned *)p)[1]);
     }
     return p;
 }
@@ -1098,11 +994,7 @@ void *wm_os_internal_zalloc(size_t size)
 
 void wm_os_internal_free(void *p)
 {
-    if (p) {
-        rt_kprintf("[osf] a=%p d0=%08x d1=%08x\n", p,
-                   ((unsigned *)p)[0], ((unsigned *)p)[1]); /* 排查打点 */
-        wm_heap_caps_free(p);
-    }
+    if (p) wm_heap_caps_free(p);
 }
 
 void *wm_os_internal_realloc(void *p, size_t size)
@@ -1162,7 +1054,10 @@ wm_os_status_t wm_os_internal_mailbox_receive(wm_os_queue_t *mb, void **msg, uin
 
 /* queue 补充 */
 wm_os_status_t wm_os_internal_queue_forever_send(wm_os_queue_t *queue, void *msg)
-{ return wm_os_internal_queue_send(queue, msg); }
+{   /* 官方 portMAX_DELAY：队列满时真等 */
+    return rt_mq_send_wait((rt_mq_t)queue, &msg, sizeof(void *), RT_WAITING_FOREVER) == RT_EOK
+           ? WM_OS_SUCCESS : WM_OS_FAIL;
+}
 wm_os_status_t wm_os_internal_queue_send_ex(wm_os_queue_t *queue, void *msg)
 { return wm_os_internal_queue_send(queue, msg); }
 wm_os_status_t wm_os_internal_queue_send_to_back(wm_os_queue_t *queue, void *msg)
