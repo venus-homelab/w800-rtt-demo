@@ -165,47 +165,14 @@ g_top_irqstack:
     .globl  Default_Handler
     .type   Default_Handler, %function
 Default_Handler:
-    /* 2026-12-10 异常取证版：静默死现场（t 出后无输出）无法区分
-     * "rte 异常" vs "纯挂死"——dump PSR/EPSR/EPC/CR4 让 CPU 自报 */
+    /* 2026-12-14：只做【一次】内联打点（bt_mark 的 X 分支自己读 EPC/CR4 并
+     * 逐字节输出，无需再调 bt_hex），随后停机。
+     * ⚠️ 血的教训：原来在 bt_mark 之后还有十几处 jbsr bt_hex/bt_mark——
+     * 异常现场栈常常已损坏，这些调用在故障栈上再次异常 → 反复重入
+     * Default_Handler → 每层打一行 X → X 风暴（v1~v30 的"EPC=0 弹幕"）。
+     * 现在最多一次调用，风暴放大链断掉；PSR/EPSR/from/to 等完整信息由
+     * boot_trace.c 的 bt_mark('X') 内联打出（epc/cr4 + iser/ispr/iabr）。 */
     movi    r0, 88            /* 'X' 辨识头 */
-    jbsr    bt_mark
-    mfcr    r0, CR<0,0>       /* PSR */
-    jbsr    bt_hex
-    movi    r0, 32            /* ' ' 分隔 */
-    jbsr    bt_mark
-    mfcr    r0, CR<2,0>       /* EPSR */
-    jbsr    bt_hex
-    movi    r0, 32
-    jbsr    bt_mark
-    mfcr    r0, CR<3,0>       /* EPC */
-    jbsr    bt_hex
-    movi    r0, 32
-    jbsr    bt_mark
-    mfcr    r0, CR<4,0>       /* CR4 */
-    jbsr    bt_hex
-    movi    r0, 32
-    jbsr    bt_mark
-    /* 切换三态：from/to/switch_flag */
-    lrw     r1, rt_interrupt_from_thread
-    ld.w    r0, (r1, 0)
-    jbsr    bt_hex
-    movi    r0, 32
-    jbsr    bt_mark
-    lrw     r1, rt_interrupt_to_thread
-    ld.w    r0, (r1, 0)
-    jbsr    bt_hex
-    movi    r0, 32
-    jbsr    bt_mark
-    lrw     r1, rt_thread_switch_interrupt_flag
-    ld.w    r0, (r1, 0)
-    jbsr    bt_hex
-    movi    r0, 32
-    jbsr    bt_mark
-    mov     r0, sp
-    jbsr    bt_hex
-    movi    r0, 13
-    jbsr    bt_mark
-    movi    r0, 10
     jbsr    bt_mark
 1:  br      1b
     .size   Default_Handler, . - Default_Handler
