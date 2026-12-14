@@ -117,8 +117,32 @@ static void smk_overflow_hook_install(void)
     rt_scheduler_stack_overflow_sethook(smk_overflow_hook);
 }
 
+/* v88：全局断言钩子——RTT 默认 rt_assert_handler 在无钩子时打印后进
+ * while(dummy==0) 死循环（kservice.c 实锤）== 把当前线程永久摁死在断言点
+ * → 整机静默等 WDT（nm 线程就这么死的）。本钩子：bt_* 可靠通道打印 +
+ * 自杀式删除当前线程（RTT defunct 机制回收）——坏线程死，全局活着
+ * （ota/led/命令通道继续，保持可观测）。 */
+static void smk_assert_hook(const char *ex_string, const char *func, rt_size_t line)
+{
+    extern void bt_str(const char *s);
+    extern void bt_num(unsigned int v);
+
+    bt_str("\r\n[assert] ");
+    bt_str(func ? func : "?");
+    bt_str(" L");
+    bt_num((unsigned int)line);
+    bt_str(" — kill thread, keep system\r\n");
+    if (rt_interrupt_get_nest() == 0)
+    {
+        rt_thread_t self = rt_thread_self();
+        if (self) rt_thread_delete(self);   /* 自删：切换走即不再回来 */
+    }
+
+}
+
 void wdt_setup_30s(void)
 {
+    rt_assert_hook = smk_assert_hook;     /* v88：全局断言兜底（无 setter API，直挂全局） */
     SMK_WDT_INTCLR = 1u; SMK_WDT_LOAD = SMK_WDT_LOAD30; SMK_WDT_CTRL = 3u;
     /* G-37：boot 最早（非 ISR）预填 ISR 事件池——wpa eloop 的懒事件创建经
      * MAC ISR 进来，rt_event_create 在 ISR 禁用会断言炸流程 */
