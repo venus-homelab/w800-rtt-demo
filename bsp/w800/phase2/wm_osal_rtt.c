@@ -126,18 +126,35 @@ static void smk_assert_hook(const char *ex_string, const char *func, rt_size_t l
 {
     extern void bt_str(const char *s);
     extern void bt_num(unsigned int v);
+    extern void bt_hex(unsigned int v);
+    extern rt_err_t rt_backtrace(void);
+    volatile unsigned int sp;
+    volatile unsigned int *q;
+    int k;
 
     bt_str("\r\n[assert] ");
     bt_str(func ? func : "?");
     bt_str(" L");
     bt_num((unsigned int)line);
+    bt_str(" ex=");
+    bt_str(ex_string ? ex_string : "?");
+    bt_str("\r\n");
+    /* v92：现场取证——当前栈 24 字（_rt_mq_send_wait 帧 + 各层 caller 的
+     * 保存寄存器/参数，mq 指针就在其中）+ RTT backtrace（打 caller PC） */
+    sp = (unsigned int)(uintptr_t)&sp;
+    q  = (volatile unsigned int *)sp;
+    for (k = 0; k < 24; k += 4) {
+        bt_str("[assert] s+"); bt_hex(k * 4); bt_str(": ");
+        bt_hex(q[k]); bt_str(" "); bt_hex(q[k+1]); bt_str(" ");
+        bt_hex(q[k+2]); bt_str(" "); bt_hex(q[k+3]); bt_str("\r\n");
+    }
+    rt_backtrace();
     bt_str(" — kill thread, keep system\r\n");
     if (rt_interrupt_get_nest() == 0)
     {
         rt_thread_t self = rt_thread_self();
         if (self) rt_thread_delete(self);   /* 自删：切换走即不再回来 */
     }
-
 }
 
 void wdt_setup_30s(void)
@@ -729,7 +746,12 @@ wm_os_status_t wm_os_internal_queue_send(wm_os_queue_t queue, void *msg)
                    __builtin_return_address(0));
         return WM_OS_FAIL;
     }
-    return rt_mq_send_wait((rt_mq_t)queue, &msg, sizeof(void *), 1000) == RT_EOK
+    /* v93：ISR 上下文必须用 0 超时——RTT 的 _rt_mq_send_wait 在
+     * timeout!=0 时会走 RT_DEBUG_SCHEDULER_AVAILABLE 检查（ISR/关中断/
+     * 持调度锁 → RT_ASSERT(0)）。官方 xQueueSend(...,0) 的零超时语义正是
+     * 为 ISR 调用设计的安全形态；v63 的 1s 有界阻塞只适用于线程上下文。 */
+    rt_int32_t q_to = (rt_interrupt_get_nest() > 0) ? 0 : 1000;
+    return rt_mq_send_wait((rt_mq_t)queue, &msg, sizeof(void *), q_to) == RT_EOK
            ? WM_OS_SUCCESS : WM_OS_FAIL;
 }
 
@@ -1153,7 +1175,9 @@ wm_os_status_t wm_os_internal_mailbox_receive(wm_os_queue_t *mb, void **msg, uin
 wm_os_status_t wm_os_internal_queue_forever_send(wm_os_queue_t *queue, void *msg)
 {   /* 官方 portMAX_DELAY：队列满时真等 */
     if (!WM_Q_TYPE_OK(queue)) return WM_OS_FAIL;   /* v87 */
-    return rt_mq_send_wait((rt_mq_t)queue, &msg, sizeof(void *), RT_WAITING_FOREVER) == RT_EOK
+    /* v93：同上——ISR 里 FOREVER 阻塞更非法，回退 0 超时 */
+    rt_int32_t f_to = (rt_interrupt_get_nest() > 0) ? 0 : RT_WAITING_FOREVER;
+    return rt_mq_send_wait((rt_mq_t)queue, &msg, sizeof(void *), f_to) == RT_EOK
            ? WM_OS_SUCCESS : WM_OS_FAIL;
 }
 wm_os_status_t wm_os_internal_queue_send_ex(wm_os_queue_t *queue, void *msg)
