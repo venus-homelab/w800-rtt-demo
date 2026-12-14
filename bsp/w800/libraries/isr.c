@@ -30,6 +30,9 @@ void SysTick_Handler(void)
         extern void wdt_tick_feed(void);
         wdt_tick_feed();
     }
+    /* 2026-12-14 v36：调度数据不变式检查（tick 里零开销，违规才打印+停机） */
+    extern void sched_guard_tick(void);
+    sched_guard_tick();
 
     /* 2026-12-14 重大修正：tick ISR 里【只采样、不打印】！
      * ⚠️ 昨夜~今晨的 X 风暴（EPC=0 + 野指针进就绪表，25 轮未解）是我们自己

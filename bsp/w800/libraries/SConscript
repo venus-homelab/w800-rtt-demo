@@ -10,6 +10,7 @@ drv_uart.c
 isr.c
 boot_trace.c
 wm_flash_min.c
+sched_guard.c
 """)
 
 path = [cwd, cwd + '/include']
