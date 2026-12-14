@@ -920,10 +920,20 @@ typedef struct {
     void               *arg;
 } wm_timer_rtt_t;
 
+/* 2026-12-14：trampoline 运行在 RT-Thread 的 timer 线程上下文中。
+ * 若 wm_os_internal_timer_delete 在 timer 线程"已取出该 timer、尚未执行
+ * 回调"的窗口里 rt_free(w)，本函数读到的 w->cb/w->arg 是已释放堆内存的
+ * 垃圾 → bsr 垃圾地址 → EPC=0 → Default_Handler X 风暴（v24/v26 实测
+ * 现场：cr4/EPC=0，野指针反复进就绪表）。删除路径已改为"先解武装、不
+ * free"，这里再加一层 cb 快照防御。 */
 static void wm_timer_trampoline(void *param)
 {
     wm_timer_rtt_t *w = (wm_timer_rtt_t *)param;
-    if (w && w->cb) w->cb((wm_os_timer_t)w, w->arg);
+    wm_os_timer_callback cb;
+    if (w == RT_NULL) return;
+    cb = w->cb;                 /* 先取快照 */
+    if (cb == RT_NULL) return;   /* 已解武装（delete 路径置 NULL） */
+    cb((wm_os_timer_t)w, w->arg);
 }
 
 wm_os_status_t wm_os_internal_timer_create(wm_os_timer_t **timer, wm_os_timer_callback callback,
@@ -954,11 +964,16 @@ wm_os_status_t wm_os_internal_timer_create_ms(wm_os_timer_t **timer, wm_os_timer
 wm_os_status_t wm_os_internal_timer_delete(wm_os_timer_t timer)
 {
     wm_timer_rtt_t *w = (wm_timer_rtt_t *)timer;
-    rt_err_t e;
     if (w == RT_NULL) return WM_OS_INVALID;
-    e = rt_timer_delete(w->tmr);
-    rt_free(w);
-    return e == RT_EOK ? WM_OS_SUCCESS : WM_OS_FAIL;
+    /* 2026-12-14：先解武装（trampoline 见到 cb==NULL 直接返回），再删 timer。
+     * ⚠️ 关键：wrapper `w` 不再 rt_free！RT-Thread 的 timer 线程可能正
+     * 持有它（已从链表取出、准备执行回调的窗口），释放后 trampoline 读到
+     * 垃圾 cb → EPC=0 X 风暴（25 轮未解的崩溃根因）。
+     * 代价：每个 timer 泄漏 ~12B 的 wrapper——SDK 定时器数量有界，可接受。 */
+    w->cb = RT_NULL;
+    rt_timer_stop(w->tmr);
+    rt_timer_delete(w->tmr);
+    return WM_OS_SUCCESS;
 }
 
 void wm_os_internal_timer_start(wm_os_timer_t timer)
