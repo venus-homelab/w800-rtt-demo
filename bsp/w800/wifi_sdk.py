@@ -140,6 +140,8 @@ EX_LIBS = [
     'wm_net_manager/libwm_net_manager.a', 'wm_netif_mgr/libwm_netif_mgr.a',
     'wm_soc/libwm_soc.a', 'mqtt/libmqtt.a',
     'wm_heap/libwm_heap.a', 'wm_hal/libwm_hal.a', 'wm_ft_param/libwm_ft_param.a',
+    # v116: wm_hal 的 uart_tx_polling 已 local 化（永不自旋覆盖版在 phase2），用补丁库
+
     'wm_event/libwm_event.a', 'wm_dt/libwm_dt.a', 'wm_debug/libwm_debug.a',
     'wm_common/libwm_common.a', 'wm_log/libwm_log.a',
     'partition_table/libpartition_table.a',
@@ -158,8 +160,13 @@ def link_libs_args():
     for lib in BLOB_LIBS:
         args.append(os.path.join(blob_dir, lib))
     args.append('-Wl,--no-whole-archive')
+    # v116: wm_hal 用 phase2/prebuilt 的补丁版（tx_polling 已 local 化）
+    this = os.path.dirname(os.path.abspath(__file__))
     for lib in EX_LIBS:
-        args.append(os.path.join(ex_dir, lib))
+        if 'wm_hal/libwm_hal.a' in lib:
+            args.append(os.path.join(this, 'phase2', 'prebuilt', 'libwm_hal_patched.a'))
+        else:
+            args.append(os.path.join(ex_dir, lib))
     args.append(lwip_rtt_lib())
     args.append('-Wl,--end-group')
     return args

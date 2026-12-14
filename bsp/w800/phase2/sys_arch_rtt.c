@@ -191,10 +191,15 @@ void sys_mbox_post(sys_mbox_t *mbox, void *msg)
 {
     if (mbox && *mbox && SMK_MBOX_Q_OK(*mbox)) {
         /* 官方阻塞语义：RTT mq_send 非阻塞，满则让出后重试 */
-        while (rt_mq_send((rt_mq_t)*mbox, &msg, sizeof(void *)) != RT_EOK)
+        int spins = 0;
+        while (rt_mq_send((rt_mq_t)*mbox, &msg, sizeof(void *)) != RT_EOK) {
             rt_thread_mdelay(1);
+            if ((++spins & 0x3F) == 1)
+                rt_kprintf("[sys] post SPIN q=%p spins=%d\n", *mbox, spins);
+        }
         return;
     }
+    rt_kprintf("[sys] post DROPPED mbox=%p val=%p\n", (void *)mbox, mbox ? (void *)*mbox : RT_NULL);
     SMK_LOG("post BAD mbox=%p", (void *)mbox);
 }
 
@@ -227,8 +232,12 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
 
     if ((mbox == RT_NULL) || (*mbox == SYS_MBOX_NULL) || !SMK_MBOX_Q_OK(*mbox)) return 0;
     if (msg == RT_NULL) msg = &dummy;
-    /* v106：fetch/post 打印已定位完毕，关闭——死循环刷屏会吃光串口带宽
-     * （实测 27 条/s × 50B = 115200 全带宽），ota/命令通道全灭。 */
+    /* v106 关闭过；v114 恢复【强限频】版（1/64）——查 nm 事件链断点 */
+    {
+        static unsigned int fc2 = 0;
+        if ((++fc2 & 0x3F) == 1)
+            rt_kprintf("[sys] fetch q=%p to=%d\n", *mbox, (int)(timeout==0?-1:timeout));
+    }
     to = (timeout == 0) ? RT_WAITING_FOREVER : (rt_int32_t)timeout;
 
     ret = rt_mq_recv((rt_mq_t)*mbox, msg, sizeof(void *), to);
