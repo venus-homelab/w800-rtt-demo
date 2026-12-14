@@ -227,6 +227,15 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
         *msg = RT_NULL;
         return SYS_ARCH_TIMEOUT;
     }
+    /* v107：消费方验证——成功取到消息时打计数+最新 msg（限频 1/16 次），
+     * 判 tcpip 线程是否真的在消费 netifapi 消息（lwip_netif_init 未执行
+     * 的下一环排查）。 */
+    {
+        static unsigned int fc = 0;
+        if ((++fc & 0x0F) == 1)
+            rt_kprintf("[sys] fetch OK #%u msg=%p caller=%p\n", fc, *msg,
+                       __builtin_return_address(0));
+    }
     return 0;
 }
 
