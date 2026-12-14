@@ -173,6 +173,11 @@ Default_Handler:
      *  —— from/to/sp 用来定位“是哪个线程、哪条代码路径”触发的 NULL 调用。 */
     movi    r0, 88            /* 'X' 辨识头 */
     jbsr    bt_mark
+1:  br      1b
+    .size   Default_Handler, . - Default_Handler
+#if 0 /* v34 完整 dump 备查：实测 bt_mark 之后的每个 jbsr 在故障栈上都会再
+        * 异常 → 嵌套重入 → X 风暴（v34 实测 543KB 弹幕，完整 dump 一个字符
+        * 都没打出）。v35 起全部信息改到 bt_mark('X') 里内联完成。 */
     mfcr    r0, CR<0,0>       /* PSR */
     jbsr    bt_hex
     movi    r0, 32            /* ' ' 分隔 */
@@ -213,6 +218,7 @@ Default_Handler:
     jbsr    bt_mark
 1:  br      1b
     .size   Default_Handler, . - Default_Handler
+#endif
 
     /* RAM 向量表副本区（VBR 目标，Reset_Handler 拷 __Vectors 过来） */
     .section .vdata

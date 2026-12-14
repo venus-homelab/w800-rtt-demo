@@ -16,6 +16,11 @@
  *  Z=temp_rtt main() 第一行
  */
 #include <stdint.h>
+/* v35：bt_mark 的 X 分支要引用 RTT 内核的 from/to/switch 全局变量，
+ * 用 rtthread.h 的类型声明（本文件 historically 只用 stdint.h——它在 reset
+ * 早期（bss 清零前）也会被调，所以不能 include rtthread.h 全文）；
+ * 最小够用的声明写在这里。 */
+typedef unsigned int rt_uint32_t;
 
 /* 启动链打点开关：默认关闭，demo 串口输出保持干净。
  * 需要定位“上电就静默”时改成 1 重编，串口会吐出 R/v/d/b/c/t/k 等单字符。
@@ -79,28 +84,40 @@ void bt_mark(char c)
          * ISER=0xE000E100 / ISPR=0xE000E200 / IABR=0xE000E300。 */
         /* ⚠️ 这里不能用 bt_str——非 'X' 场景下 bt_str 被 BT_TRACE_BOOT 开关静音，
          * 会一个字都不输出；用 bt_putc 逐字符打标签。 */
-        /* ispr/iabr 用 tick ISR 采样的全局值（风暴中现读寄存器会被打断打不完，
-         * 全局值一次内存读即可完成） */
-        extern volatile unsigned int g_tick_ispr, g_tick_iabr;
-        /* 2026-12-14：奇偶轮交替！单轮里四行（X/p/e/a）总长 ~50 字符，风暴中
-         * 只有前 ~35 字符能出去（e/a 从未打出）。改成：奇数轮只打 X+p（挂起位），
-         * 偶数轮只打 e+a（使能/活动位）——每轮 ≤20 字符，两轮拿全。 */
+        /* 2026-12-14 v35：X 现场【全部内联，零新增调用类型】。
+         * v34 试过在 Default_Handler 里 jbsr bt_hex 打全寄存器——实测那些调用
+         * 在故障栈上必然再异常 → 嵌套重入 → 543KB X 风暴，完整 dump 一个字符
+         * 都没打出。而 bt_mark 内部的 bt_putc/bt_hex 工作是正常的（p=/e= 行
+         * 一直在打）。所以全部信息搬进这里，只用这两种已验证可行的调用。
+         * 关键新增：sp（内联汇编 mov %0,sp，不引入调用）+ RTT 的
+         * from/to/switch 三态（内核全局变量，普通 load）。
+         * → 定位崩溃线程与代码路径（EPC=0 NULL 调用者的身份）。 */
         {
-            static unsigned int xpar = 0;
             extern volatile unsigned int g_tick_ispr, g_tick_iabr;
+            extern rt_uint32_t rt_interrupt_from_thread, rt_interrupt_to_thread;
+            extern rt_uint32_t rt_thread_switch_interrupt_flag;
+            unsigned int sp;
 
-            xpar++;
-            if (xpar & 1) {
-                bt_putc('\r'); bt_putc('\n');
-                bt_putc('p'); bt_putc('=');
-                bt_hex(g_tick_ispr);          /* 挂起 */
-            } else {
-                bt_putc('\r'); bt_putc('\n');
-                bt_putc('e'); bt_putc('=');
-                bt_hex(*(volatile unsigned int *)0xE000E100u);   /* 使能 */
-                bt_putc(' '); bt_putc('a'); bt_putc('=');
-                bt_hex(g_tick_iabr);          /* 活动 */
-            }
+            /* sp 必须内联汇编读——任何新函数调用都可能踩故障栈 */
+            __asm__ volatile("mov %0, sp" : "=r"(sp));
+
+            bt_putc('\r'); bt_putc('\n');
+            bt_putc('s'); bt_putc('p'); bt_putc('=');
+            bt_hex(sp);
+            bt_putc(' '); bt_putc('f'); bt_putc('r'); bt_putc('m'); bt_putc('=');
+            bt_hex(rt_interrupt_from_thread);
+            bt_putc(' '); bt_putc('t'); bt_putc('o'); bt_putc('=');
+            bt_hex(rt_interrupt_to_thread);
+            bt_putc(' '); bt_putc('s'); bt_putc('w'); bt_putc('=');
+            bt_hex(rt_thread_switch_interrupt_flag);
+            bt_putc('\r'); bt_putc('\n');
+            bt_putc('p'); bt_putc('=');
+            bt_hex(g_tick_ispr);              /* 挂起位图 */
+            bt_putc('\r'); bt_putc('\n');
+            bt_putc('e'); bt_putc('=');
+            bt_hex(*(volatile unsigned int *)0xE000E100u);   /* 使能 */
+            bt_putc(' '); bt_putc('a'); bt_putc('=');
+            bt_hex(g_tick_iabr);              /* 活动 */
             bt_putc('\r'); bt_putc('\n');
         }
     }
