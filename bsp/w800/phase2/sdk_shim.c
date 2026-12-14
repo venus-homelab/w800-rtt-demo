@@ -143,6 +143,18 @@ void __assert_fail(const char *file, int line, const char *func, const char *fai
         g_heap_assert_skips++;
         return;
     }
+    /* v112：net_stack 的 ip6/dhcp 查询型断言放行（suspend 代替死循环）。
+     * v111 实锤：wm_nm 死在 wm_net_stack_set_ip6_state 的
+     * assert(lwip_netif != NULL)——netif 未 UP 时查内部 netif 得 NULL，
+     * 官方语义本就是"跳过 ip6 设置"（netif_is_up 才做），死循环纯属错杀
+     * （nm 死 = set_up/dhcpc 全排不上 = IP 层永不通）。改挂起当前线程：
+     * 坏路径停住、系统继续。 */
+    if (file && (shim_contains(file, "wm_nm_lwip") ||
+                 shim_contains(file, "wm_net_stack"))) {
+        rt_kprintf("[ASSERT] net_stack path — suspend thread, system continues\n");
+        if (rt_thread_self()) rt_thread_suspend(rt_thread_self());
+        return;
+    }
     /* G-11→G-10b（2026-12-11 20:30）：assert 旁路 return 会让坏状态继续传播
      * 把整个系统拖死（ota 线程也死，H 计划窗口没了）。改回死循环：
      * 只死当前装配线程，ota shell 保持活着 = H 计划（ota 线程直发 scan
