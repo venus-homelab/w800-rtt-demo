@@ -213,6 +213,27 @@ static void sg_dump_line(const char *why, void *bad)
     }
 }
 
+/* v98：就绪组位图修复（腐化盲点补全）。实锤：tcpip stat=READY 却不运行
+ * ——链表在、但 rt_thread_ready_priority_group 对应位被清（group@0x2000bc5c
+ * 与 table@0x2000bc60 紧邻、同一只腐败手）。位图与链表不一致 = 就绪线程
+ * 对调度器隐形。以链表为准双向对齐。 */
+static void sg_repair_group(void)
+{
+    rt_ubase_t g = rt_thread_ready_priority_group;
+    int prio;
+
+    for (prio = 0; prio < RT_THREAD_PRIORITY_MAX; prio++)
+    {
+        rt_list_t *l = &rt_thread_priority_table[prio];
+        int has = (l->next != l);
+        int bit = (int)((g >> prio) & 1u);
+
+        if (has && !bit)      g |= (1u << prio);
+        else if (!has && bit) g &= ~(1u << prio);
+    }
+    rt_thread_ready_priority_group = g;
+}
+
 /* 非法 head 复位自环。只动 head，不动线程自身节点——
  * 被（疑似）挤出的线程若正阻塞在 IPC 上，其节点在挂起链里是好的，
  * 下次 rt_sched_insert_thread 会重新正规入队。 */
@@ -250,6 +271,7 @@ static void sg_irq_leave_hook(void)
             sg_violation++;
         }
     }
+    sg_repair_group();   /* v98：位图与链表对齐 */
 }
 
 #if SCHED_GUARD_ON
