@@ -1188,6 +1188,20 @@ void netinfo_probe(void)
     }
     netif = wm_netif_get_netif(0);          /* WM_NETIF_TYPE_WIFI_STA=0 */
     rt_kprintf("[net] netif=%p\n", netif);
+    /* v105：RX 链路观测（netif 结构前 40 字扫 ethernet_input 指针+计数域）。
+     * lwip netif 布局：ip@~0x14 附近、input 函数指针在前 0x30 内。
+     * 扫 0x80xxxxxx 形态的指针 = input/output/linkoutput 回调是否挂好。 */
+    if (netif) {
+        unsigned int *q = (unsigned int *)netif;
+        int i;
+        rt_kprintf("[net] netif ptrs:");
+        for (i = 0; i < 12; i++) {
+            unsigned int v = q[i];
+            if ((v >> 24) == 0x08 && (v & 1) == 0)
+                rt_kprintf(" +%02x=%p", i * 4, (void *)v);
+        }
+        rt_kprintf("\n");
+    }
     if (!netif) return;
 
     /* lwIP netif: ip_addr 在偏移 ~0x14；扫前 80B 找合理 IPv4 形态 */
