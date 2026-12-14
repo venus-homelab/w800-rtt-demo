@@ -796,8 +796,7 @@ void smoke_entry(const char *ssid, const char *pwd)
      * 输出）。wifi_init 返回后立刻关掉它。 */
     {
         extern unsigned char g_wifi_log_enable;   /* libmacsw bss 符号 */
-        rt_kprintf("[smk] macsw log_enable=%u -> 0\n", g_wifi_log_enable);
-        g_wifi_log_enable = 0;
+        rt_kprintf("[smk] macsw log_enable=%u (保活，conn 期开)\n", g_wifi_log_enable);
     }
     rt_kprintf("[smk] 13.5 wifi_init=%d (H-3 官方顶层链)\n", wi);
     /* G-16：net_stack_init 与 drv_init 解耦（幂等，先建 netif） */

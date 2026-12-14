@@ -358,6 +358,50 @@ wpa scan2/eloop 回调表）。
 3. **r10 成功形态复现**：当年唯一连接成功轮的共性是"无 X + kicker 的 start
    在 SET_NETWORK 后才打出"——v31 已做到无 X 时段存在，需抓住窗口
 
+## v49~v52：osal 纯洁化 + X 风暴止步（2026-12-14 续，resume-wifi）
+
+### 已定案
+1. **乱码风暴 = 我们自己的调试打印**（实锤）：v43 纯洁化后 60s 输出
+   360KB→2.8KB。元凶是 [osm]/[osf]（每次 malloc 打印块内容）、[sewa]/[sewd]、
+   [semcreate]/[qcreate]/[evcreate]/[qsend]/[ctrl块] 等 26+ 处排查打点。
+   osal 纯洁化 = 按官方 FreeRTOS 版 `wm_osal.c`（同接口、同调用方、79 个
+   函数）当规格书：拆光打点 + 语义对齐 + 保留 RTT 必需适配（句柄门控、
+   ISR 手动 take、sem 墓地、下毒删除、事件池、×2 栈）。
+2. **queue_send 语义 bug（真修复）**：官方 `xQueueSend(...,0)` 非阻塞；
+   我们用的 `rt_mq_send` 永久阻塞 → nm 队列满时 conn 线程永久 park
+   （"nm start ret" 打印从不出现的总根因）。改 `rt_mq_send_wait(...,0)` 后
+   v49 实测 `[conn] nm start ret=0` 首次打出。
+3. **X 风暴腐化点收口**：`rt_thread_priority_table[0].next` 被单字写 NULL
+   （v45~v48 四连复现；.bss 布局 hal_dma_ch_list/hal_irq_priv 紧贴内核
+   调度全局量，写者疑为某段越界写，未定位到点）。v48 起把修复点搬到
+   **rt_interrupt_leave_hook**（每个 ISR 退出即扫全表即席修复，窗口 1ms→0）。
+   v49 实测：无 X、无乱码，macsw↔wm_nm 关联流程活跃。
+4. **rf53k 黑魔法探针是 v43 X 风暴的直接根因**（psa 裸调 + 每 2s PING），
+   已整体删除；保活改官方 `wm_wifi_set_ps(WM_WIFI_PS_NONE)`。
+5. **task_id() 语义对齐**：原返回我们的调试包装 `w`（16B），官方语义是
+   TCB 指针本身；已改 `rt_thread_self()`。
+6. **优先级映射核对无误**：官方 WM_TASK_*_PRIO = configMAX_PRIORITIES(16)-N
+   （8~14），我们 rt=31-2×wm 保序，不用动。
+7. **macsw blob 日志开关无效**：`g_wifi_log_enable` 置 1 后 blob 输出是
+   二进制流（无可读信息），已 revert。
+8. **smart heal 教训**：p0 腐化时若把 timer 线程接回就绪表（v51），
+   与其 sem 挂起链双链 → 系统几分钟内彻底静默（挂死，非复位）。只做
+   空链 heal。
+
+### 当前状态（v52）
+- 无 X 风暴、无乱码；ver/th/wifi info 正常；nm start ret=0；
+  关联在 CONNECTING↔DISCONNECTED(reason 1) 重试循环。
+- **未解**：运行几分钟后设备彻底静默（ver 无应答、无重启横幅）——
+  疑似挂死于某 ISR/死循环。需长 capturing：RESET 后连续抓 5 分钟以上，
+  看静默前最后几行输出是什么。
+
+### 下一轮
+1. 长抓静默点（见上）——这是当前头号阻塞。
+2. reason 1 关联不成功：换手机热点对比测试（隔离 AP 兼容性）；
+   或从 macsw 侧二进制日志提取（无文本，价值低）。
+3. 若确认静默与 timer 线程反复被丢出就绪表有关（SG 修复计数），
+   考虑把软定时器线程优先级临时调开 p0（验证性实验，非修复）。
+
 ### 下一轮选项（旧）：装配链已通，连接路径（conn 线程→
    nm_start→E 计划 fallback）还没实测。credential 请在自己串口终端里敲，
    别过聊天/仓库

@@ -272,11 +272,15 @@ void sched_guard_tick(void)
         return;   /* current_thread 坏 = 无从修复，只能等现场；不 halt */
     }
 
-    /* v48：腐化改由中断退出钩子即席修复；tick 只负责"首次/变化时dump" */
+    /* v48/v50：腐化由中断退出钩子即席修复；tick 只负责首次 + 每 100 次
+     * dump 一次（v50 实测每次修复都全量 dump = 33 次/分钟，本身成了噪声源）。 */
     if (sg_violation != sg_reported)
     {
-        sg_reported = sg_violation;
-        sg_dump_line("irq-repaired", (void *)0);
+        if (sg_reported == 0xFFFFFFFFu || (sg_violation - sg_reported) >= 100u)
+        {
+            sg_reported = sg_violation;
+            sg_dump_line("irq-repaired", (void *)0);
+        }
     }
 }
 #endif
