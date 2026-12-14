@@ -1,0 +1,69 @@
+# WiFi 通关待办（2026-12-14 收工存档）
+
+> 当前基线：v117（= v115 稳定态 + v116 回滚），设备稳定、命令通道正常。
+> 分支：resume-wifi，最新提交 a487e4a（Revert v116）。
+> 明日从这里继续，按序执行。
+
+## 背景速记（一屏版）
+
+- L2 关联已通：开放网络（SSIDA 无密码）`wifi SSIDA ` 即连，热点列表可见设备。
+- WPA2（HOSTAPX / 密码XXXXXXXX）reason 15（4-way 握手超时）。
+- IP 层不通：nm 卡 CONNECTING(state=1)，netifapi 的 set_up/dhcpc 消息
+  投不出去，lwip_netif_init 执行过（netif 0x20034b70 三回调已装配，
+  flags@0x35=0x4c 无 UP 位）。
+- **断点（v115 实锤）**：wm_nm 卡死在 `wm_hal_uart_tx_polling` 的
+  `while(txfifo_count)` 死循环——UART0 TX FIFO 满（32/32），SDK 一切
+  printf/wm_printf 的最终出口都是它，日志洪水期必然自旋拖死线程。
+- v116 尝试符号覆盖 tx_polling（FIFO 满丢字节版）→ 上电即静默，已回滚
+  （疑硬编码 UART 基址问题，未深究）。
+
+## 明日待办（按序）
+
+1. **日志源头减量**（不碰 tx_polling 本体）：
+   - `wm_log_set_level(3 /*INFO*/)` 撤 DEBUG（现 v97 开着 4）。
+   - 撤掉残留调试打印：`sys_arch_rtt.c` 的 fetch 限频打印（v114）、
+     `wm_osal_rtt.c` 的 `[sys] post SPIN/DROPPED`（v115）。
+   - 目的：让 SDK 日志量降到 FIFO 能消化，nm 不被洪水堵死。
+2. **验证 DHCP**：连 `wifi SSIDA ` 后 30s 内查 `wifi info`：
+   - 期望 nm state 1→2→4（GOT_IP）、`[net] ip=x.x.x.x`。
+   - 若 state 推进但无 IP → 查 DHCP discover 有没有发（etharp_output）。
+3. **WPA2 reason 15**：IP 层通之后重测 `wifi HOSTAPX XXXXXXXX`。
+   - 若仍 reason 15：查 EAPOL msg2 的 RX 投递（macsw→wpa 事件链），
+     以及 PMK/PTK 路径（G-33/G-36 遗留：libwpas sha1_vector 走
+     API 级软件 SHA1 已验证正确；硬件链不可靠的历史账）。
+
+## 悬而未决的点（记下，防忘）
+
+- **调试打印改为 shell 命令动态开关**（用户提案，好方案，不急）：
+  - 现状：调试打印编译期写死（v97 DEBUG、v110/v114/v115 的观测点），
+    要看就得重编重烧，污染串口带宽（v106 OTA 三连败的教训）。
+  - 方案：新增 shell 命令 `dbg on|off`，控制全局 `g_dbg_mask` 位域：
+    - bit0=SDK 日志级别（INFO/DEBUG 切换，wm_log_set_level）
+    - bit1=sys_arch fetch/post 打印
+    - bit2=SG dump 限频开关
+    - bit3=tx_drop 统计显示
+  - 注意：打印函数内部查 `g_dbg_mask`，关闭时零开销（一个全局读）。
+- v116 上电挂死根因（未深究，若再做符号覆盖需先查：
+  硬编码 0x40010600 vs 实际 dev->reg、以及 wm_hal_uart_tx_polling
+  是否有其他调用方依赖"必成功返回 size"）。
+- `wifi scan` 只见 1 个 AP（[SCAN] got=1）——早年实扫 4 个，
+  扫描参数/信道遍历可能也受日志洪水影响，IP 通后复查。
+
+## 固定环境备忘
+
+- 构建：`cd bsp/w800 && rm -rf build rtthread-w800.elf rtthread.bin
+  rtthread.map .sconsign.dblite && scons -j4`
+- 打包：`bash tools/pack-fls.sh vX`（产物 rtthread.fls / rtthread.img）
+- 全量烧录：`python3 tools/flash-full.py bsp/w800/rtthread.fls`
+  （需人工长按 RESET 3s）
+- OTA：串口发 `upd:<img字节数>` → READY 后
+  `python3 tools/ota-xmodem-send.py bsp/w800/rtthread.img <img字节数>`
+  （OTA 失败 3 次即转人工烧录；v106 教训：刷屏打印会吃光带宽致 OTA 失败）
+- 串口：/dev/ttyUSB0 115200；测试热点 SSIDA（WPA2, XXXXXXXX）/
+  HOSTAPX（Win11 热点，WPA3 疑似不兼容——reason 1）/
+  SSIDA 无密码模式（已验证 L2 全通）
+- 关键内存：lwip netif(真身)=0x20034b70（重启后漂移，用
+  wm_netif_get_netif(0)→+4 解引用取）、tcpip_mbox=0x2000fb98 附近、
+  UART0 base=0x40010600（FIFO_STATUS@+0x1C bits[5:0]=tx count）
+- git：resume-wifi 分支；稳定点随手 commit（用户要求），出乱子
+  git revert 回稳定态。
