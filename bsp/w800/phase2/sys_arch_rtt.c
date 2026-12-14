@@ -110,13 +110,26 @@ void sys_sem_set_invalid(sys_sem_t *sem)
     if (sem != RT_NULL) *sem = SYS_SEM_NULL;
 }
 
+#define SMK_MBOX_Q_OK(q) \
+    ((q) != RT_NULL && ((struct rt_object *)(q))->type == 6 /* RT_Object_Class_MessageQueue */)
+
 /* ---------- 邮箱 ---------- */
+static int smk_mbox_new_cnt = 0;
 err_t sys_mbox_new(sys_mbox_t *mbox, int size)
 {
     rt_mq_t q;
     if (mbox == RT_NULL) return ERR_MEM;
+    /* v104：tcpip_init 被调了两次（v103 caller 实锤 0x08076020 两遍）——
+     * 第二次 mbox_new 覆盖同一 mbox 槽，第一个队列从此无人消费（netifapi
+     * 投进死信箱）。第二次以后直接复用既有队列（幂等）。 */
+    if (*mbox != SYS_MBOX_NULL && SMK_MBOX_Q_OK(*mbox)) {
+        SMK_LOG("mbox_new dup guard: reuse mbox=%p q=%p (cnt=%d)", (void *)mbox, *mbox, smk_mbox_new_cnt);
+        smk_mbox_new_cnt++;
+        return ERR_OK;
+    }
     q = rt_mq_create("lwmq", sizeof(void *), (rt_uint16_t)size, RT_IPC_FLAG_PRIO);
-    SMK_LOG("mbox_new mbox=%p q=%p size=%d", (void *)mbox, (void *)q, size);
+    SMK_LOG("mbox_new mbox=%p q=%p size=%d caller=%p", (void *)mbox, (void *)q, size,
+            __builtin_return_address(0));   /* v103：揪第二个创建者 */
     *mbox = (sys_mbox_t)q;
     return (q != RT_NULL) ? ERR_OK : ERR_MEM;
 }
@@ -165,9 +178,6 @@ void sys_mbox_free(sys_mbox_t *mbox)
  * netconn/tcpip 投递若拿到已释放复用的队列句柄，rt_mq_send/recv 的
  * RT_ASSERT(type != MessageQueue) 会把线程摁死（v88 断言钩子实锤的
  * _rt_mq_send_wait L3448 很可能就是这条 lwip 通道）。 */
-#define SMK_MBOX_Q_OK(q) \
-    ((q) != RT_NULL && ((struct rt_object *)(q))->type == 6 /* RT_Object_Class_MessageQueue */)
-
 void sys_mbox_post(sys_mbox_t *mbox, void *msg)
 {
     if (mbox && *mbox && SMK_MBOX_Q_OK(*mbox)) {
