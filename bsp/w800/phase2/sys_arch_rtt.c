@@ -171,6 +171,7 @@ void sys_mbox_free(sys_mbox_t *mbox)
 void sys_mbox_post(sys_mbox_t *mbox, void *msg)
 {
     if (mbox && *mbox && SMK_MBOX_Q_OK(*mbox)) {
+        SMK_LOG("post mbox=%p q=%p", (void *)mbox, *mbox);
         /* 官方阻塞语义：RTT mq_send 非阻塞，满则让出后重试 */
         while (rt_mq_send((rt_mq_t)*mbox, &msg, sizeof(void *)) != RT_EOK)
             rt_thread_mdelay(1);
@@ -182,6 +183,7 @@ void sys_mbox_post(sys_mbox_t *mbox, void *msg)
 err_t sys_mbox_trypost(sys_mbox_t *mbox, void *msg)
 {
     if (mbox && *mbox && SMK_MBOX_Q_OK(*mbox)) {
+        SMK_LOG("trypost mbox=%p q=%p", (void *)mbox, *mbox);
         return (rt_mq_send((rt_mq_t)*mbox, &msg, sizeof(void *)) == RT_EOK)
                ? ERR_OK : ERR_MEM;
     }
