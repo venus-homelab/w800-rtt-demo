@@ -496,6 +496,10 @@ static volatile int smk_sem_gy_n = 0;
 
 static void smk_sem_gy_reap(void)
 {
+    /* v91：mbox 墓地一并收割（idle 钩子单实例，合流） */
+    extern void smk_mbox_gy_reap(void);
+    smk_mbox_gy_reap();
+
     /* v64：task_del_ex freefun 墓地收割（晚于 dying thread 实际消亡） */
     if (smk_delex_n > 0) {
         rt_tick_t now = rt_tick_get();
@@ -718,7 +722,13 @@ wm_os_status_t wm_os_internal_queue_send(wm_os_queue_t queue, void *msg)
      * v47 实测过 nm 队列满 conn 线程 park，说明本系统线程调度比官方
      * FreeRTOS 慢（tick 率只有 300~600Hz），0 超时必丢。
      * 折中：等 1s（1000 tick）——消息不丢，也不会永久挂死。 */
-    if (!WM_Q_TYPE_OK(queue)) return WM_OS_FAIL;   /* v87：野句柄静默丢弃，不断言 */
+    if (!WM_Q_TYPE_OK(queue)) {   /* v87：野句柄静默丢弃，不断言 */
+        rt_kprintf("[qbad] send q=%p type=%02x caller=%p\n",
+                   (void *)queue,
+                   queue ? ((struct rt_object *)queue)->type : 0xFF,
+                   __builtin_return_address(0));
+        return WM_OS_FAIL;
+    }
     return rt_mq_send_wait((rt_mq_t)queue, &msg, sizeof(void *), 1000) == RT_EOK
            ? WM_OS_SUCCESS : WM_OS_FAIL;
 }

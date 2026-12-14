@@ -121,11 +121,43 @@ err_t sys_mbox_new(sys_mbox_t *mbox, int size)
     return (q != RT_NULL) ? ERR_OK : ERR_MEM;
 }
 
+/* v91：mbox 墓地延迟删除（实锤：liblwip_rtt.a 直接调 rt_mq_send_wait，绕过
+ * 本 shim 的门控；sys_mbox_free 立即 rt_mq_delete 后，lwip 迟到的 post 踩
+ * 已释放队列 → RT_ASSERT(type != MessageQueue)（v88 断言钩子实锤
+ * _rt_mq_send_wait L3448）→ 发送线程被杀 → nm 事件消息丢失 →
+ * nm 卡 CONNECTING 永不推进（IP 层不通的根因链）。
+ * 同 sem 墓地模式：逻辑立即置空，物理删除延后 ~1s 由 idle 钩子执行，
+ * 让窗口内的迟到 post 落在仍存活的队列对象上（消息丢失但不断链）。 */
+#define SMK_MBOX_GY_N 8
+static rt_mq_t smk_mbox_gy_q[SMK_MBOX_GY_N];
+static rt_tick_t smk_mbox_gy_t[SMK_MBOX_GY_N];
+static int smk_mbox_gy_n = 0;
+void smk_mbox_gy_reap(void)
+{
+    rt_tick_t now = rt_tick_get();
+    int k = 0;
+    while (k < smk_mbox_gy_n) {
+        if (now - smk_mbox_gy_t[k] > 1000u) {
+            rt_mq_delete(smk_mbox_gy_q[k]);
+            smk_mbox_gy_q[k] = smk_mbox_gy_q[smk_mbox_gy_n - 1];
+            smk_mbox_gy_t[k] = smk_mbox_gy_t[smk_mbox_gy_n - 1];
+            smk_mbox_gy_n--;
+        } else k++;
+    }
+}
+
 void sys_mbox_free(sys_mbox_t *mbox)
 {
     if (mbox && *mbox) {
-        rt_mq_delete((rt_mq_t)*mbox);
-        *mbox = SYS_MBOX_NULL;
+        rt_mq_t q = (rt_mq_t)*mbox;
+        *mbox = SYS_MBOX_NULL;               /* 逻辑立即释放（语义不变） */
+        if (smk_mbox_gy_n < SMK_MBOX_GY_N) {  /* 物理延后 ~1s（v91 墓地） */
+            smk_mbox_gy_q[smk_mbox_gy_n] = q;
+            smk_mbox_gy_t[smk_mbox_gy_n] = rt_tick_get();
+            smk_mbox_gy_n++;
+        } else {
+            rt_mq_delete(q);                 /* 墓地满：退化为立即删 */
+        }
     }
 }
 
