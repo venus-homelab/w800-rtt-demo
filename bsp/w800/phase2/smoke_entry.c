@@ -825,13 +825,21 @@ void smoke_entry(const char *ssid, const char *pwd)
      * IABR=0xE000E300（与 irq_bridge_init 同款实锤）。 */
     {
         volatile unsigned int *VIC_ISER = (volatile unsigned int *)0xE000E100u;
-        volatile unsigned int *VIC_ICER = (volatile unsigned int *)0xE000E104u;
+        volatile unsigned int *VIC_ICER = (volatile unsigned int *)0xE000E180u;
+        /* 2026-12-14：补开 WiFi 射频链需要的中断。
+         * 实测 v20：dt_auto_init+wifi_init 后 ISER 只剩 a200000a
+         * （MAC1/SEC3/CRYPTION27/PMU29），RF_CFG(2)/DMA(4-9) 一直没人开——
+         * v6 把旧的预使能删了（当时配置链断，根本没测到扫描）。
+         * 后果：wm_wifi_scan_start 挂住不返回、[vic] IABR bit1(MAC) 恒 0。 */
         volatile unsigned int *VIC_ISPR = (volatile unsigned int *)0xE000E200u;
         volatile unsigned int *VIC_IABR = (volatile unsigned int *)0xE000E300u;
         unsigned int iser0 = VIC_ISER[0], ispr0 = VIC_ISPR[0], iabr0 = VIC_IABR[0];
         rt_kprintf("[irq] before: iser=%08x ispr=%08x iabr=%08x\n", iser0, ispr0, iabr0);
         VIC_ICER[0] = (1u << 10) | (1u << 11);   /* I2C + ADC */
-        rt_kprintf("[irq] after  mask I2C/ADC: iser=%08x ispr=%08x iabr=%08x\n",
+        VIC_ISER[0] |= (1u << 1) | (1u << 2) | (1u << 3) |
+                       (1u << 4) | (1u << 5) | (1u << 6) | (1u << 7) |
+                       (1u << 8) | (1u << 9);
+        rt_kprintf("[irq] mask I2C/ADC + enable MAC/RF/SEC/DMA: iser=%08x ispr=%08x iabr=%08x\n",
                    VIC_ISER[0], VIC_ISPR[0], VIC_IABR[0]);
     }
 
