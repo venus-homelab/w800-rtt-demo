@@ -8,7 +8,7 @@
  *   - wait_time 单位 = FreeRTOS tick；RT_TICK_PER_SECOND=1000 → ms↔tick 1:1
  *   - WM_OS_WAIT_TIME_MAX(0xffffffff) → RT_WAITING_FOREVER
  *   - WM_ERR: SUCCESS=0 / FAILED=-1 / TIMEOUT=-5
- * 定时器：一律 RT_TIMER_FLAG_SOFT_TIMER（FreeRTOS 回调在 daemon 任务上下文，
+ * 定时器：v58 起一律硬定时器（软定时器链实测死亡，见 timer_create 注释）；
  *   RTT 软定时器回调在 timer 线程上下文——硬定时器回调在 tick 中断里，混用会炸）
  * ISR 语境：rt_interrupt_get_nest() 判定；RTT 的 send/release 本身 ISR 安全。
  */
@@ -815,7 +815,7 @@ wm_os_status_t wm_os_internal_event_put(wm_os_event_t *event, uint32_t event_bit
     return rt_event_send((rt_event_t)event, event_bits) == RT_EOK ? WM_OS_SUCCESS : WM_OS_FAIL;
 }
 
-/* ================= 软件定时器（一律 SOFT_TIMER） ================= */
+/* ================= 定时器（v58：硬定时器，软链实测死） ================= */
 typedef struct {
     rt_timer_t          tmr;
     wm_os_timer_callback cb;
@@ -842,7 +842,14 @@ wm_os_status_t wm_os_internal_timer_create(wm_os_timer_t **timer, wm_os_timer_ca
                                            void *callback_arg, uint32_t period, bool repeat, char *name)
 {
     wm_timer_rtt_t *w;
-    rt_uint8_t flag = RT_TIMER_FLAG_SOFT_TIMER;
+    /* v58 决策性实验：SDK 定时器一律改【硬定时器】（回调在 tick ISR 直接跑）。
+     * 依据（v53 实测铁证）：软定时器链整条死亡——tmr 命令建的 1s 周期软定时器
+     * 永不触发（15s 零标记），而 timer 线程冻死在 _soft_timer_sem 上；
+     * _soft_timer_list/_soft_timer_sem/_timer_thread 与（已知被越界写 NULL 的）
+     * 调度全局量同在 .bss 同一区，疑被同一只腐败手捎带。
+     * 硬定时器不经 timer 线程/sem，直接在 tick ISR 到期跑回调——绕开整条
+     * 坏链。回调里只有 queue_send（已改非阻塞 ISR 安全）。 */
+    rt_uint8_t flag = 0;
     if (timer == RT_NULL || callback == RT_NULL) return WM_OS_INVALID;
     if (repeat) flag |= RT_TIMER_FLAG_PERIODIC;
     w = (wm_timer_rtt_t *)rt_malloc(sizeof(wm_timer_rtt_t));

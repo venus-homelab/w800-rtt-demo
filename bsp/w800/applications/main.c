@@ -103,6 +103,15 @@ static void led_entry(void *param)
     for (;;) rt_thread_mdelay(1000);   /* 自检完成，常驻不再点灯 */
 }
 
+/* v53/v61：软/硬定时器测试回调——【只累加计数，绝不在回调里打印】。
+ * 教训（v60 实锤）：硬定时器回调跑在 tick ISR 里，bt_mark/bt_putc 的
+ * psrclr/psrset 切中断会把 ISR 钉死（整条 tick 链瘫痪，表现为"定时器
+ * 不触发"的假象）。打印由 tmr 命令在线程上下文做。 */
+static volatile unsigned int t53_cnt, t53h_cnt;
+static rt_timer_t t53;
+static void t53_cb(void *arg) { (void)arg; t53_cnt++; }
+static void t53h_cb(void *arg) { (void)arg; t53h_cnt++; }
+
 static int led_init(void)
 {
     rt_thread_init(&led_thread, "led", led_entry, RT_NULL,
@@ -348,6 +357,52 @@ static void ota_cmd_exec(const char *line)
         smoke_entry(ssid, pwd);
     } else if (line_is(line, "sha1test")) {
         ota_cmd_sha1test();
+    } else if (line_is(line, "tmr")) {
+        /* v53：软定时器子系统活性测试。timer 线程实测冻结（stat=7 sp 不变），
+         * 需要区分"线程被丢出就绪表"vs"根本没有定时器登记"。本命令建一个
+         * 1s 周期软定时器，每次到期 bt_mark('T')——有标记=子系统活着，
+         * 无标记=软定时器链死了（ nm 重连定时器同理永不触发 →
+         * nm 永远卡 CONNECTING）。 */
+        {
+            extern void bt_mark(char c);
+            static rt_timer_t t53h;
+            if (t53 == RT_NULL) {
+                t53 = rt_timer_create("t53", t53_cb, RT_NULL, 100, RT_TIMER_FLAG_PERIODIC | RT_TIMER_FLAG_SOFT_TIMER);
+                if (t53 == RT_NULL) { bt_str("[tmr] create FAIL\r\n"); }
+                else {
+                    rt_timer_start(t53);
+                    bt_str("[tmr] soft timer started (1s, mark T)\r\n");
+                }
+            }
+            if (t53h == RT_NULL) {
+                t53h = rt_timer_create("t53h", t53h_cb, RT_NULL, 100, RT_TIMER_FLAG_PERIODIC);
+                if (t53h == RT_NULL) { bt_str("[tmrh] create FAIL\r\n"); }
+                else rt_timer_start(t53h);
+            }
+            /* v58 判决性 dump：定时器对象字段 + rt_tick 现值。
+             * timeout_tick 若为垃圾（如 0x23232323）= 定时器对象被腐化；
+             * 若正常而 tick 在走但回调从不触发 = tick ISR 到 _timer_check
+             * 的路径断了。 */
+            {
+                extern void bt_hex(unsigned int v);
+                struct rt_timer *tm = (struct rt_timer *)t53h;
+                bt_str("[tmrh] tmr=");
+                bt_hex((unsigned int)(rt_uintptr_t)tm);
+                bt_str(" flag=");
+                bt_hex(tm->parent.flag);
+                bt_str(" init=");
+                bt_hex(tm->init_tick);
+                bt_str(" timeout=");
+                bt_hex(tm->timeout_tick);
+                bt_str(" tick=");
+                bt_hex((unsigned int)rt_tick_get());
+                bt_str(" Tcnt=");
+                bt_hex(t53_cnt);
+                bt_str(" Hcnt=");
+                bt_hex(t53h_cnt);
+                bt_str("\r\n");
+            }
+        }
     } else if (line_is(line, "th")) {
         /* 2026-12-13 resume-wifi 新增：线程表（finsh 卡住/被抢 RX 时的替代 ps）
          * 为什么不用 finsh 的 ps：finsh RX 走 uart0_rx 轮询线程，和本线程裸读
@@ -415,6 +470,16 @@ static void th_dump_one(const char *name, rt_thread_t t)
     bt_num(used);
     bt_str("/");
     bt_num((unsigned)t->stack_size);
+    /* v54：挂起线程的保存现场顶 6 字（rk 反查 = 它 blocking 在哪个函数）。
+     * C-SKY 上下文自低地址：r0-r3/r12/r13(ipush) → r15 → r4-r11 → r18-r31。
+     * 打印 sp[0..5]，其中 sp[?] 为返回地址——对 rtthread-w800.elf 的
+     * .text(0x0801xxxx~0x0808xxxx) 区间即 caller。 */
+    {
+        unsigned int *q = (unsigned int *)sp;
+        int k;
+        bt_str(" ctx=");
+        for (k = 0; k < 16; k++) { bt_hex(q[k]); bt_str(" "); }
+    }
     bt_str("\r\n");
 }
 

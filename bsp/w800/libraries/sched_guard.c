@@ -291,7 +291,8 @@ static int sched_guard_init(void)
     /* v42：抓线程上下文切换环（rt_scheduler_sethook 全局唯一，无人占用） */
     rt_scheduler_sethook(sg_switch_hook);
     /* v48：中断退出点即席修复（ Every SDK ISR  exit 必经 rt_interrupt_leave） */
-    rt_interrupt_leave_sethook(sg_irq_leave_hook);
+    /* v53 诊断：临时摘掉中断退出 heal，验证软定时器是否恢复
+    rt_interrupt_leave_sethook(sg_irq_leave_hook); */
 
     /* 初期确认一次：把合法基线打出来，之后只有违规才打 */
     {
