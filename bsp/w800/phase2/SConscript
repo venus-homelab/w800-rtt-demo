@@ -11,6 +11,7 @@
 #   smoke_entry.c   —— Phase2 装配 + scan/netinfo/mqtt 探针入口
 #   wm_heap_patch.c —— 覆写 SDK heap 分配（取证/修复版）
 #   wm_drv_ops_hash_fix.c —— 覆写 SDK sha1_start（修复未初始化栈 ctx）
+#   wm_drv_ops_cryp_fix.c —— v83 同上，覆写 crypto/aes 驱动（DT 兑底+去堆）
 #   wm_dt_hw.c      —— 设备表生成的板级硬件描述（来自 SDK 构建产物，源在 SDK）
 import os
 from building import *
@@ -45,6 +46,7 @@ rtt_pthread.c
 smoke_entry.c
 wm_heap_patch.c
 wm_drv_ops_hash_fix.c
+wm_drv_ops_cryp_fix.c
 ''')
 
 # wm_dt_hw.c 在 SDK 构建产物里（设备表生成），按路径加进来

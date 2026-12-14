@@ -34,13 +34,42 @@
  *  See the License for the specific language governing permissions and
  *  limitations under the License.
  */
+#include <string.h>
 #include "wmsdk_config.h"
 #include "wm_types.h"
 #include "wm_error.h"
 #include "wm_osal.h"
 #include "wm_drv_rcc.h"
-
+#include "wm_drv_crypto.h"     /* wm_drv_cryp_cfg_t / wm_drv_cryp_ops_t typedef（官方 API 头） */
+#include "wm_dt_hw.h"          /* wm_dt_hw_crypto_t */
+#include "wm_dt.h"
+#include "wm_list.h"
 #include "wm_hal_crypto.h"
+#include "wm_log.h"
+
+#undef LOG_TAG
+#define LOG_TAG "drv_crypto"
+#include "wm_log.h"
+
+#define WM_DRV_CRYP_DEBUG
+#ifdef WM_DRV_CRYP_DEBUG
+#define WM_DRV_CRYP_TRACE_FAIL() wm_log_error("%s@%d", __func__, __LINE__)
+#define WM_DRV_LOG_WARN()        wm_log_warn("%s@%d", __func__, __LINE__)
+#else
+#define WM_DRV_CRYP_TRACE_FAIL()
+#define WM_DRV_LOG_WARN()
+#endif
+#define WM_DRV_CRYP_ASSERT_PARAM_RET(p, r) \
+    if (!(p)) {                            \
+        WM_DRV_CRYP_TRACE_FAIL();          \
+        return (r);                        \
+    }
+#define WM_DRV_CRYP_ASSERT_PARAM(p)  \
+    if (!(p)) {                      \
+        WM_DRV_CRYP_TRACE_FAIL();    \
+        return WM_ERR_INVALID_PARAM; \
+    }
+extern void rt_kprintf(const char *fmt, ...);
 
 typedef struct {
     int (*init)(wm_device_t *dev);
@@ -90,6 +119,8 @@ typedef struct {
 extern wm_os_status_t wm_drv_creat_gpsec_mutex(void);
 extern wm_os_status_t wm_drv_acquire_gpsec_mutex(uint32_t wait_time);
 extern wm_os_status_t wm_drv_release_gpsec_mutex(void);
+
+static wm_device_t *hfix_dt_get(const char *want);   /* v83 前向声明 */
 
 static int wm_w800_drv_cryp_init(wm_device_t *device)
 {

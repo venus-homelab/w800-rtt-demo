@@ -385,6 +385,15 @@ static void sw_sha1_compress(uint32_t state[5], const uint8_t data[64])
     state[0] += a; state[1] += b; state[2] += c; state[3] += d; state[4] += e;
 }
 
+/* v84：ops 级 sha1 三函数改走软件实现（下方 API 级定义）——libwpas 的
+ * sha1_vector 走【ops 表】而非 API 直调（v83 实证：连接期 0 次 cfix、
+ * hash 的 ops 链才是 wpa 的实际路径）。硬件 HAL 链在本环境不可靠
+ * （G-33 野 ctx/G-35 r14 被踩成 0x6 的历史账），软件路径已被 sha1test
+ * 逐字节验证正确。改造后 ops/API 两条路都进软件实现。 */
+int wm_drv_sha1_start(wm_device_t *dev, wm_drv_hash_cfg_t *ctx);
+int wm_drv_sha1_update(wm_device_t *dev, wm_drv_hash_cfg_t *ctx, const unsigned char *in, uint32_t len);
+int wm_drv_sha1_final(wm_device_t *dev, wm_drv_hash_cfg_t *ctx, unsigned char *out);
+
 int wm_w800_drv_md5_start(wm_device_t *device, wm_drv_hash_cfg_t *ctx)
 {
     wm_dt_hash_dev_t *dev      = (wm_dt_hash_dev_t *)device;
@@ -420,54 +429,17 @@ int wm_w800_drv_md5_final(wm_device_t *device, wm_drv_hash_cfg_t *ctx, unsigned 
 
 int wm_w800_drv_sha1_start(wm_device_t *device, wm_drv_hash_cfg_t *ctx)
 {
-    wm_dt_hash_dev_t *dev      = (wm_dt_hash_dev_t *)device;
-    wm_hal_hash_dev_t *hal_dev = NULL;
-
-    /* G-33：防御性初始化调用方 ctx（libwpas.a sha1_vector 传未初始化栈——官方
-     * FreeRTOS 栈垃圾恰为 1 才蒙混过关；RTT 栈历史不同必炸 @366）。
-     * G-35：ctx 野指针门控——G-34 实锤 start/update 收到 ctx=0x6，无门控的
-     * memset 会野写 0x6 地址 100 字节；只对合法 RAM 指针初始化。 */
-    {
-        unsigned int cv = (unsigned int)(uintptr_t)ctx;
-        if (cv >= 0x20000000u && cv < 0x20050000u) {
-            memset(ctx, 0, sizeof(*ctx));
-            ctx->alg = WM_HASH_ALG_SHA1;
-        } else {
-            wm_printf_direct("[hfix] sha1_start BAD ctx=%p (skip init)\r\n", ctx);
-        }
-    }
-
-    WM_DRV_HASH_ASSERT_PARAM(dev->drv);
-    if (!dev->drv) {
-        wm_printf_direct("[hfix] sha1_start drv=NULL dev=%p state=%d\r\n", device, (int)dev->state);
-    }
-
-    wm_drv_clock_enable(dev->drv->clock_dev, WM_RCC_GPSEC_GATE_EN);
-
-    hal_dev = &(dev->drv->hal_dev);
-    return wm_hal_hash_start(hal_dev, (wm_hal_hash_cfg_t *)ctx, WM_HASH_ALG_SHA1);
+    return wm_drv_sha1_start(device, ctx);   /* v84：软件路径 */
 }
 
 int wm_w800_drv_sha1_update(wm_device_t *device, wm_drv_hash_cfg_t *ctx, const unsigned char *in, uint32_t len)
 {
-    if (!(device->drv && (ctx->alg == WM_HASH_ALG_SHA1))) {
-        hfix_forensic(device, ctx, in, len);
-        WM_DRV_HASH_TRACE_FAIL();
-        return WM_ERR_INVALID_PARAM;
-    }
-
-    return wm_w800_drv_hash_update(device, ctx, in, len);
+    return wm_drv_sha1_update(device, ctx, in, len);
 }
 
 int wm_w800_drv_sha1_final(wm_device_t *device, wm_drv_hash_cfg_t *ctx, unsigned char *out)
 {
-    if (!(device->drv && (ctx->alg == WM_HASH_ALG_SHA1))) {
-        hfix_forensic(device, ctx, NULL, 0);
-        WM_DRV_HASH_TRACE_FAIL();
-        return WM_ERR_INVALID_PARAM;
-    }
-
-    return wm_w800_drv_hash_final(device, ctx, out);
+    return wm_drv_sha1_final(device, ctx, out);
 }
 
 /* HASH driver operations */
