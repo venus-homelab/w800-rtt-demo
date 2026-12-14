@@ -440,7 +440,16 @@ static void ota_cmd_exec(const char *line)
                     th_dump_one(known[i], t);
                 }
             }
-            bt_str("  ---- done\r\n");
+            {
+                extern volatile unsigned int g_assert_cnt;
+                extern volatile unsigned int g_heap_assert_skips;
+                extern void bt_num(unsigned int v);
+                bt_str("  ---- asserts=");
+                bt_num(g_assert_cnt);
+                bt_str(" heap_skips=");
+                bt_num(g_heap_assert_skips);
+                bt_str("\r\n  ---- done\r\n");
+            }
         }
     } else {
         bt_str("\r\n[cmd] ? ");

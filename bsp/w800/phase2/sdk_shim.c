@@ -124,8 +124,10 @@ static int shim_contains(const char *hay, const char *needle)
     return 0;
 }
 
+volatile unsigned int g_assert_cnt = 0;
 void __assert_fail(const char *file, int line, const char *func, const char *failedexpr)
 {
+    g_assert_cnt++;   /* v113：断言入口计数（th 可读，无打印） */
     /* G-18：短格式先行号——文件路径长且常被 bt 心跳交织冲断，关键判读
      * 信息（行号+函数）前置保命；线程名定位"谁断言死循环"（wpa rt=5
      * 死循环会饿死 ota rt=4，正是 G-16/17 的 connect 挂死形态）。 */
