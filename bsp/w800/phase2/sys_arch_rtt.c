@@ -129,10 +129,16 @@ void sys_mbox_free(sys_mbox_t *mbox)
     }
 }
 
+/* v89：mbox 句柄门控（同 wm_osal_rtt.c 的 WM_Q_TYPE_OK）——lwip 的
+ * netconn/tcpip 投递若拿到已释放复用的队列句柄，rt_mq_send/recv 的
+ * RT_ASSERT(type != MessageQueue) 会把线程摁死（v88 断言钩子实锤的
+ * _rt_mq_send_wait L3448 很可能就是这条 lwip 通道）。 */
+#define SMK_MBOX_Q_OK(q) \
+    ((q) != RT_NULL && ((struct rt_object *)(q))->type == 6 /* RT_Object_Class_MessageQueue */)
+
 void sys_mbox_post(sys_mbox_t *mbox, void *msg)
 {
-    if (mbox && *mbox) {
-        SMK_LOG("post mbox=%p q=%p", (void *)mbox, *mbox);
+    if (mbox && *mbox && SMK_MBOX_Q_OK(*mbox)) {
         /* 官方阻塞语义：RTT mq_send 非阻塞，满则让出后重试 */
         while (rt_mq_send((rt_mq_t)*mbox, &msg, sizeof(void *)) != RT_EOK)
             rt_thread_mdelay(1);
@@ -143,8 +149,7 @@ void sys_mbox_post(sys_mbox_t *mbox, void *msg)
 
 err_t sys_mbox_trypost(sys_mbox_t *mbox, void *msg)
 {
-    if (mbox && *mbox) {
-        SMK_LOG("trypost mbox=%p q=%p", (void *)mbox, *mbox);
+    if (mbox && *mbox && SMK_MBOX_Q_OK(*mbox)) {
         return (rt_mq_send((rt_mq_t)*mbox, &msg, sizeof(void *)) == RT_EOK)
                ? ERR_OK : ERR_MEM;
     }
@@ -156,7 +161,7 @@ err_t sys_mbox_trypost(sys_mbox_t *mbox, void *msg)
 err_t sys_mbox_trypost_fromisr(sys_mbox_t *mbox, void *msg)
 {
     SMK_LOG("fromisr mbox=%p q=%p isr=%d", (void *)mbox, mbox ? *mbox : 0, rt_interrupt_get_nest());
-    if (mbox && *mbox)
+    if (mbox && *mbox && SMK_MBOX_Q_OK(*mbox))
         return (rt_mq_send((rt_mq_t)*mbox, &msg, sizeof(void *)) == RT_EOK)
                ? ERR_OK : ERR_MEM;
     return ERR_MEM;
@@ -168,7 +173,7 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
     rt_int32_t to;
     void *dummy;
 
-    if ((mbox == RT_NULL) || (*mbox == SYS_MBOX_NULL)) return 0;
+    if ((mbox == RT_NULL) || (*mbox == SYS_MBOX_NULL) || !SMK_MBOX_Q_OK(*mbox)) return 0;
     if (msg == RT_NULL) msg = &dummy;
     to = (timeout == 0) ? RT_WAITING_FOREVER : (rt_int32_t)timeout;
 
