@@ -37,6 +37,14 @@ void SysTick_Handler(void)
         bt_hex(g_tick_ispr);
         bt_str(" a=");
         bt_hex(g_tick_iabr);
+        /* 2026-12-14：CORET 实况。v25 实测 kicker 的 mdelay(2000) 只睡
+         * ~65ms（快 30 倍）——SDK 在自己的时钟初始化里很可能重配了 CORET
+         * （我们按 240MHz/1000Hz 配 RELOAD=239999，SDK 的 DT 语义是
+         * CPU=80MHz→159999）。tick 错位会让 SDK 侧所有超时紊乱。 */
+        bt_str("\r\nct=");
+        bt_hex(*(volatile uint32_t *)0xE000E014u);   /* RELOAD */
+        bt_hex(*(volatile uint32_t *)0xE000E018u);   /* VAL */
+        bt_hex(*(volatile uint32_t *)0xE000E010u);   /* CSR */
     }
     /* 2026-12-14 resume-wifi（修正）：每毫秒重屏蔽 WiFi 用不到的中断。
      * ⚠️ 昨夜重大笔误：之前写的是 0xE000E104——那是 ISER1（第二组 SET-ENABLE），
