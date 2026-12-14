@@ -11,6 +11,7 @@
  * （一次内存读，瞬间完成）→ 风暴中也能稳定指出"哪个 IRQ 挂起/活动"。
  * 基址：ISPR=0xE000E200（挂起） / IABR=0xE000E300（活动）。 */
 volatile unsigned int g_tick_ispr = 0;
+static unsigned int g_irq_dump_cnt = 0;
 volatile unsigned int g_tick_iabr = 0;
 
 /* CORET tick（VIC IRQ25 → 向量 57）：清标志 + tick + 时间片切换 */
@@ -21,14 +22,35 @@ void SysTick_Handler(void)
     { volatile uint32_t flag = *(volatile uint32_t *)0xE000E010u; RT_UNUSED(flag); }
     g_tick_ispr = *(volatile uint32_t *)0xE000E200u;
     g_tick_iabr = *(volatile uint32_t *)0xE000E300u;
-    /* 2026-12-13 resume-wifi：每毫秒重屏蔽 WiFi 用不到的中断。
-     * dt_auto_init 之后 SDK 才会开 I2C/ADC（单次 ICER 会被后续覆盖，必须持续压），
-     * 这些无主中断一旦挂起就是电平触发无限重入（实测 X 风暴 190 次/秒、内存腐化）。
-     * 位：I2C=10 ADC=11 GPIOA=14 GPIOB=15 I2S=23 TOUCH=18 PWM=22。
-     * ICER 写 1 清使能，写 0 不动——只压这些位，WiFi 需要的 MAC/SEC/DMA/
-     * CRYPTION/RSA/PMU/CORET/WDT 一律不碰。 */
-    *(volatile uint32_t *)0xE000E104u = (1u << 10) | (1u << 11) | (1u << 14) |
-                                        (1u << 15) | (1u << 23) | (1u << 18) | (1u << 22);
+
+    /* 2026-12-14 resume-wifi：每 1 秒打一次 VIC 三态（iser/ispr/iabr）。
+     * 用途：连接静默期（nm_start 之后 scan/associate 无输出）直接看中断子系统
+     * 实况——哪个 IRQ 在活动（iabr）/挂起（ispr）。bt_* 裸通道不占 console 锁。 */
+    if (++g_irq_dump_cnt >= 1000)
+    {
+        extern void bt_str(const char *s);
+        extern void bt_hex(unsigned int v);
+        g_irq_dump_cnt = 0;
+        bt_str("\r\n[vic] e=");
+        bt_hex(*(volatile uint32_t *)0xE000E100u);
+        bt_str(" p=");
+        bt_hex(g_tick_ispr);
+        bt_str(" a=");
+        bt_hex(g_tick_iabr);
+    }
+    /* 2026-12-14 resume-wifi（修正）：每毫秒重屏蔽 WiFi 用不到的中断。
+     * ⚠️ 昨夜重大笔误：之前写的是 0xE000E104——那是 ISER1（第二组 SET-ENABLE），
+     * 不是 ICER！屏蔽完全没生效（v14~v19 的"无风暴"是形态轮换的巧合）。
+     * 正确地址按 cpu_init.c 实锤的 VIC 寄存器偏移：ISER=+0x000(0xE000E100)、
+     * ICER=+0x080(0xE000E180)、ISPR=+0x100(0xE000E200)、ICPR=+0x180、
+     * IABR=+0x200(0xE000E300)。
+     * 本轮新增：CRYPTION(27) 纳入屏蔽试验——它自 dt_auto_init 起一直
+     * iser 使能 + ispr 挂起（0x08200000 里的 bit27），若是无主中断在空转吃
+     * CPU，屏蔽后 scan/associate 应能推进。MD5 验证过 crypto 引擎可轮询工作，
+     * 故屏蔽其中断应安全；若连接反而变坏，回退本条即可。 */
+    *(volatile uint32_t *)0xE000E180u = (1u << 10) | (1u << 11) | (1u << 14) |
+                                        (1u << 15) | (1u << 23) | (1u << 18) |
+                                        (1u << 22) | (1u << 27);
     rt_tick_increase();
     rt_interrupt_leave();
 }
