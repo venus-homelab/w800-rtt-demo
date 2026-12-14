@@ -165,14 +165,51 @@ g_top_irqstack:
     .globl  Default_Handler
     .type   Default_Handler, %function
 Default_Handler:
-    /* 2026-12-14：只做【一次】内联打点（bt_mark 的 X 分支自己读 EPC/CR4 并
-     * 逐字节输出，无需再调 bt_hex），随后停机。
-     * ⚠️ 血的教训：原来在 bt_mark 之后还有十几处 jbsr bt_hex/bt_mark——
-     * 异常现场栈常常已损坏，这些调用在故障栈上再次异常 → 反复重入
-     * Default_Handler → 每层打一行 X → X 风暴（v1~v30 的"EPC=0 弹幕"）。
-     * 现在最多一次调用，风暴放大链断掉；PSR/EPSR/from/to 等完整信息由
-     * boot_trace.c 的 bt_mark('X') 内联打出（epc/cr4 + iser/ispr/iabr）。 */
+    /* 2026-12-14：完整现场 dump + 单次停机。
+     * v31 曾把 dump 全部删掉（那些 jbsr 在故障栈上再异常→反复重入→X 风暴）。
+     * 但现在末尾是 br 停机而不是 rte 返回——**第一次进来的栈是好的**，所有
+     * jbsr 都能打完；打完直接停机，不会重入，风暴放大链永远不会启动。
+     * dump 顺序：PSR EPSR EPC CR4 | from_thread | to_thread | switch_flag | sp
+     *  —— from/to/sp 用来定位“是哪个线程、哪条代码路径”触发的 NULL 调用。 */
     movi    r0, 88            /* 'X' 辨识头 */
+    jbsr    bt_mark
+    mfcr    r0, CR<0,0>       /* PSR */
+    jbsr    bt_hex
+    movi    r0, 32            /* ' ' 分隔 */
+    jbsr    bt_mark
+    mfcr    r0, CR<2,0>       /* EPSR */
+    jbsr    bt_hex
+    movi    r0, 32
+    jbsr    bt_mark
+    mfcr    r0, CR<3,0>       /* EPC（= 出错的返回地址；NULL 调用时为 0） */
+    jbsr    bt_hex
+    movi    r0, 32
+    jbsr    bt_mark
+    mfcr    r0, CR<4,0>       /* CR4 */
+    jbsr    bt_hex
+    movi    r0, 32
+    jbsr    bt_mark
+    /* 切换三态：from/to/switch_flag */
+    lrw     r1, rt_interrupt_from_thread
+    ld.w    r0, (r1, 0)
+    jbsr    bt_hex
+    movi    r0, 32
+    jbsr    bt_mark
+    lrw     r1, rt_interrupt_to_thread
+    ld.w    r0, (r1, 0)
+    jbsr    bt_hex
+    movi    r0, 32
+    jbsr    bt_mark
+    lrw     r1, rt_thread_switch_interrupt_flag
+    ld.w    r0, (r1, 0)
+    jbsr    bt_hex
+    movi    r0, 32
+    jbsr    bt_mark
+    mov     r0, sp
+    jbsr    bt_hex
+    movi    r0, 13
+    jbsr    bt_mark
+    movi    r0, 10
     jbsr    bt_mark
 1:  br      1b
     .size   Default_Handler, . - Default_Handler
