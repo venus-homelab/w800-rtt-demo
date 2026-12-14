@@ -209,6 +209,7 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
 
     if ((mbox == RT_NULL) || (*mbox == SYS_MBOX_NULL) || !SMK_MBOX_Q_OK(*mbox)) return 0;
     if (msg == RT_NULL) msg = &dummy;
+    SMK_LOG("fetch mbox=%p q=%p to=%d", (void *)mbox, *mbox, (int)to);   /* v100 */
     to = (timeout == 0) ? RT_WAITING_FOREVER : (rt_int32_t)timeout;
 
     ret = rt_mq_recv((rt_mq_t)*mbox, msg, sizeof(void *), to);
