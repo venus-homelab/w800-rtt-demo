@@ -264,6 +264,35 @@ dev->hw->rcc_device_name 读出 0x65af0000 垃圾（运行时指针实锤）
 但 scan→associate→DHCP 没走完（闭源 macsw 内部），与当年 26 轮 hunt 撞的是
 同一面墙（"asso_event_callback 没触发"）。
 
+### 2026-12-14 v35：根因链闭合（EPC=0 X 风暴的完整机制）
+
+v35（X 现场全内联：sp 内联汇编 + from/to/switch + p/e/a）拿到：
+
+```
+X 00000000/00000002        ← EPC=0（NULL 调用）
+sp=0xfff9abf0              ← SP 是 0xfff9xxxx（非 SRAM！垃圾指针）
+sp=0xfff9abd4              ← 每层嵌套 -0x1c(28B)，栈往 IO 区反向长
+```
+
+**机制链**（对照 context_x804.S 的 `st.w r1, rt_interrupt_to_thread` 实锤）：
+1. RTT 的 `rt_hw_context_switch(&from->sp, &to->sp)` —— **from/to 全局量里
+   存的是 `&线程->sp` 字段的地址**（不是线程对象指针）
+2. 实测 `rt_interrupt_to_thread = 0x20009ff8` = **rt_interrupt_to_thread 这个
+   全局变量自身的地址**（map 实锤）→ 调度器把一个 `.bss 全局变量`当成了线程
+3. 从该地址取出的 sp = 0xfff9abf0（非 RAM）→ CPU 据此恢复上下文 → 跳 NULL
+   → EPC=0 异常 → 每层嵌套再压 28 字节 → X 风暴
+
+**结论**：**就绪表/current_thread 里被塞了野指针**（历次 [sof] 的
+th=0x20009de0/0x20009ff8/0x2000a010 全部落在内核 .bss：hal_dma_ch_list、
+rt_interrupt_* hook、rt_thread_priority_table 一带）。这不是某个回调 NULL，
+而是**调度数据被写坏**。
+
+下一轮候选举措（二选一）：
+1. **Shell 侧取证**：连接卡住但系统还没崩的窗口里，用 finsh 的 `list_thread`
+   直接 dump 就绪表（RTT 内置命令，零改动）——看野指针在哪一刻出现
+2. **改走 RTT 标准 IPC**：phase2 里 OSAL 的自建 sem 墓地/事件池若是写入源，
+   可对照 OpenHarmony 版 wm_osal_liteos.c 的语义逐项替换
+
 ### 2026-12-14 午后追加（v32/v33：WPA2 认证层取证）
 
 **v32 sha1test 自测**：冷启动直测失败（`heap.end==0`——wm_heap 要装配后才初始化），
