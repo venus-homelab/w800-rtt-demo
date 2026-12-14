@@ -307,14 +307,36 @@ wm_os_status_t wm_os_internal_task_del(wm_os_task_t task)
     return WM_OS_SUCCESS;
 }
 
+/* v64：task_del_ex 的 freefun 墓地（osal 比对实锤修复）。
+ * 官方 FreeRTOS 语义（tasks.c prvDeleteTCB）：vTaskDeleteEX 只把
+ * freefun 存进 TCB，等 idle 任务从 termination 链表回收该任务时才调——
+ * 此时 dying thread 已真正死亡。旧实现 rt_thread_delete 后【立即】调
+ * freefun：RTT 的 rt_thread_delete 仅标记 defunct，实际清理在 defunct
+ * 线程/ idle 钩子里晚一步发生 → dying thread 还在跑，它的 task_arg 就
+ * 被 freefun 拆了 = use-after-free（SDK 日志里野指针垃圾的来源之一）。
+ * 修法：登记到墓地，由 idle 钩子（smk_sem_gy_reap 同点）晚 1s 执行。 */
+#define SMK_DELEX_N 8
+static struct { void (*freefun)(void *); void *arg; rt_tick_t t; } smk_delex_gy[SMK_DELEX_N];
+static volatile int smk_delex_n = 0;
+
 wm_os_status_t wm_os_internal_task_del_ex(void *handle, void (*freefun)(void *arg), void *arg)
 {
     wm_task_rtt_t *w = (wm_task_rtt_t *)handle;
     if (w == RT_NULL) return WM_OS_INVALID;
-    w->freefun = freefun; w->freearg = arg;
     rt_thread_delete(w->thread);
-    /* TODO(P1)：freefun 应在线程真正销毁后调用（挂 idle 钩子）；当前先直接调 */
-    if (w->freefun) w->freefun(w->freearg);
+    if (freefun) {
+        rt_base_t lv = rt_hw_interrupt_disable();
+        if (smk_delex_n < SMK_DELEX_N) {
+            smk_delex_gy[smk_delex_n].freefun = freefun;
+            smk_delex_gy[smk_delex_n].arg     = arg;
+            smk_delex_gy[smk_delex_n].t       = rt_tick_get();
+            smk_delex_n++;
+            rt_hw_interrupt_enable(lv);
+        } else {
+            rt_hw_interrupt_enable(lv);
+            freefun(arg);   /* 墓地满：退化立即调（宁漏不积压） */
+        }
+    }
     rt_free(w);
     return WM_OS_SUCCESS;
 }
@@ -369,8 +391,18 @@ void wm_os_internal_task_yield(void) { rt_thread_yield(); }
 
 uint32_t wm_os_internal_task_get_max_priority(void) { return RT_THREAD_PRIORITY_MAX; }
 
-void wm_os_internal_task_schedule_lock(void)   { rt_enter_critical(); }  /* 近似：锁调度≠关中断，区间内禁阻塞 */
-void wm_os_internal_task_schedule_unlock(void) { rt_exit_critical();  }
+/* v64：官方 vTaskSuspendAll/xTaskResumeAll = 【锁调度器，不关中断】。
+ * 旧实现用 rt_enter_critical（= 关中断！）——blob 在 schedule_lock 区间
+ * 内若等中断/长时间运行，整个系统被打乱（官方语义期间中断照跑）。
+ * 改用 RTT 的 rt_sched_lock/unlock（纯调度锁，不动 PSR.IE）。 */
+static rt_sched_lock_level_t smk_sched_lvl;
+void wm_os_internal_task_schedule_lock(void)   { rt_sched_lock(&smk_sched_lvl); }
+void wm_os_internal_task_schedule_unlock(void)
+{
+    if (rt_sched_unlock_n_resched(smk_sched_lvl) != RT_EOK) {
+        rt_schedule();   /* 有等待的切换：对齐官方 xTaskResumeAll 真值时的 taskYIELD */
+    }
+}
 
 /* G-15（2026-12-12）：sem 创建登记表——取证线程按序读各 sem 当前计数，
  * 定位"装配链卡在哪一等"（计数 0=已 acquire/有人在等，≥1=无人等）。
@@ -440,6 +472,18 @@ static volatile int smk_sem_gy_n = 0;
 
 static void smk_sem_gy_reap(void)
 {
+    /* v64：task_del_ex freefun 墓地收割（晚于 dying thread 实际消亡） */
+    if (smk_delex_n > 0) {
+        rt_tick_t now = rt_tick_get();
+        int k = 0;
+        while (k < smk_delex_n) {
+            if (now - smk_delex_gy[k].t > 1000u) {
+                smk_delex_gy[k].freefun(smk_delex_gy[k].arg);
+                smk_delex_gy[k] = smk_delex_gy[smk_delex_n - 1];
+                smk_delex_n--;
+            } else k++;
+        }
+    }
     rt_tick_t now = rt_tick_get();
     rt_base_t lv = rt_hw_interrupt_disable();
     int k;
@@ -588,7 +632,7 @@ wm_os_status_t wm_os_internal_mutex_delete(wm_os_mutex_t mutex)
 wm_os_status_t wm_os_internal_mutex_acquire(wm_os_mutex_t mutex, uint32_t wait_time)
 {
     rt_err_t e;
-    if (rt_interrupt_get_nest() > 0) return WM_OS_FAIL;   /* FreeRTOS 不允许 ISR 拿互斥 */
+    if (rt_interrupt_get_nest() > 0) return WM_OS_FAIL;   /* v64 回退：ISR 手写 take 破坏 owner/hold/taken_list 记账致重启；保持 FAIL */
     e = rt_mutex_take((rt_mutex_t)mutex, WM_TICKS(wait_time));
     if (e == RT_EOK) return WM_OS_SUCCESS;
     if (e == -RT_ETIMEOUT) return WM_OS_TIMEOUT;
@@ -637,12 +681,13 @@ wm_os_status_t wm_os_internal_queue_delete(wm_os_queue_t queue)
 
 wm_os_status_t wm_os_internal_queue_send(wm_os_queue_t queue, void *msg)
 {
-    /* 语义对齐官方（wm_osal.c:937 实锤）：xQueueSend(..., 0) —— 0 超时，
-     * 队列满立即返回 ERROR，绝不挂起。RTT 的 rt_mq_send 无超时版且默认
-     * 永久阻塞——旧实现让 nm 队列满时 conn 线程永久 park（实测 conn 线程
-     * stat=4 卡在 wm_nm_start_wifi_station 内、"nm start ret" 打印永不
-     * 出现的总根因）。改用 rt_mq_send_wait(..., 0)。 */
-    return rt_mq_send_wait((rt_mq_t)queue, &msg, sizeof(void *), 0) == RT_EOK
+    /* v63 有界阻塞（回归修正）：v48 曾按官方字面语义用 0 超时，实测是回归——
+     * nm/wpa-ctrl/macsw 状态机全靠消息驱动，队列满时丢消息 = 关联永远
+     * 不成功（v31 时代能 reason 3 关联成功用的还是阻塞发送）。
+     * v47 实测过 nm 队列满 conn 线程 park，说明本系统线程调度比官方
+     * FreeRTOS 慢（tick 率只有 300~600Hz），0 超时必丢。
+     * 折中：等 1s（1000 tick）——消息不丢，也不会永久挂死。 */
+    return rt_mq_send_wait((rt_mq_t)queue, &msg, sizeof(void *), 1000) == RT_EOK
            ? WM_OS_SUCCESS : WM_OS_FAIL;
 }
 

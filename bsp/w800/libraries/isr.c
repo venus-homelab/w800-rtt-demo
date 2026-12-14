@@ -42,19 +42,13 @@ void SysTick_Handler(void)
      * 自身的地址：0x20009ff8=rt_interrupt_to_thread）进就绪表 → EPC=0 风暴。
      * v20 加入 tick 打印后风暴才成为每轮必现，时间线实锤。
      * 打印改到 idle hook（线程上下文，无 psr 切换风险）。 */
-    /* 2026-12-14 resume-wifi（修正）：每毫秒重屏蔽 WiFi 用不到的中断。
-     * ⚠️ 昨夜重大笔误：之前写的是 0xE000E104——那是 ISER1（第二组 SET-ENABLE），
-     * 不是 ICER！屏蔽完全没生效（v14~v19 的"无风暴"是形态轮换的巧合）。
-     * 正确地址按 cpu_init.c 实锤的 VIC 寄存器偏移：ISER=+0x000(0xE000E100)、
-     * ICER=+0x080(0xE000E180)、ISPR=+0x100(0xE000E200)、ICPR=+0x180、
-     * IABR=+0x200(0xE000E300)。
-     * 本轮新增：CRYPTION(27) 纳入屏蔽试验——它自 dt_auto_init 起一直
-     * iser 使能 + ispr 挂起（0x08200000 里的 bit27），若是无主中断在空转吃
-     * CPU，屏蔽后 scan/associate 应能推进。MD5 验证过 crypto 引擎可轮询工作，
-     * 故屏蔽其中断应安全；若连接反而变坏，回退本条即可。 */
-    *(volatile uint32_t *)0xE000E180u = (1u << 10) | (1u << 11) | (1u << 14) |
-                                        (1u << 15) | (1u << 23) | (1u << 18) |
-                                        (1u << 22) | (1u << 27);
+    /* v62 重大回退：删掉"每毫秒重屏蔽外设中断"实验补丁。
+     * 根因（主线回归）：屏蔽位含 CRYPTION(27)（加密引擎中断，WPA2 四次
+     * 握手算 PMK/PTK 必需）与 22/23 等——SDK 每次使能对应 IRQ，本 tick
+     * ISR 1ms 内就写 ICER 把它清掉 → 握手永不完成 → nm 无限
+     * CONNECTING↔DISCONNECTED(reason 1) 重试（扫得到、连不上的真凶）。
+     * 补丁原注释即写明"若连接反而变坏，回退本条即可"——现在执行。
+     * 外设中断的使能/屏蔽交还 SDK 官方链（boot 实测 iser=a20003fe 已对）。 */
     rt_tick_increase();
     rt_interrupt_leave();
 }
