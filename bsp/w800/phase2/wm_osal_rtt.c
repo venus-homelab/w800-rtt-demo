@@ -157,9 +157,33 @@ static void smk_assert_hook(const char *ex_string, const char *func, rt_size_t l
     }
 }
 
+/* v94：接管 SDK 日志输出——官方 wm_put_data 在 is_direct=1 或 uart0 设备
+ * 状态非 INITED 时走 wm_hal_uart_tx_polling【硬件 FIFO 自旋】：TX FIFO 满
+ * （日志洪水期）时永久自旋，wm_nm 等 SDK 日志的线程全部被摁死在这
+ * （v94 实锤：nm 的 sp 停在 wm_hal_uart_tx_polling+0x18）。
+ * 本实现：仍用官方 vsnprintf 格式化（保留 [I] (tick) tag: msg 形态），
+ * 但输出改走 RTT 控制台（rt_kprintf→drv_uart，FIFO 设备、ISR 安全、
+ * 不再有硬件自旋）。 */
+static int smk_log_vprintf(const char *fmt, va_list args)
+{
+    char buf[192];
+    int n = vsnprintf(buf, sizeof(buf), fmt, args);
+    if (n > 0) {
+        int i;
+        for (i = 0; i < n; i++) rt_kprintf("%c", buf[i]);
+        if (buf[n - 1] != '\n') rt_kprintf("\r\n");
+    }
+    return n;
+}
+
 void wdt_setup_30s(void)
 {
     rt_assert_hook = smk_assert_hook;     /* v88：全局断言兜底（无 setter API，直挂全局） */
+    /* v94：接管 SDK 日志输出（必须在任何 SDK 打印之前） */
+    {
+        extern int wm_log_set_vprintf(int (*user_vprintf)(const char *, va_list));
+        wm_log_set_vprintf(smk_log_vprintf);
+    }
     SMK_WDT_INTCLR = 1u; SMK_WDT_LOAD = SMK_WDT_LOAD30; SMK_WDT_CTRL = 3u;
     /* G-37：boot 最早（非 ISR）预填 ISR 事件池——wpa eloop 的懒事件创建经
      * MAC ISR 进来，rt_event_create 在 ISR 禁用会断言炸流程 */
