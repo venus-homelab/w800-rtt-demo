@@ -1174,7 +1174,7 @@ void netinfo_probe(void)
         void *nmnetif;
         extern void *wm_nm_get_netif(void);
         memset(&ipi, 0, sizeof(ipi));
-        nmnetif = (wm_nm_netif_t)wm_nm_get_netif();
+        nmnetif = wm_nm_get_netif();
         rt_kprintf("[net] nm_netif=%p\n", (void *)nmnetif);
         if (nmnetif && wm_nm_get_netif_ip_info((void *)nmnetif, &ipi) == 0) {
             rt_kprintf("[net] ip=%u.%u.%u.%u mask=%u.%u.%u.%u gw=%u.%u.%u.%u\n",
