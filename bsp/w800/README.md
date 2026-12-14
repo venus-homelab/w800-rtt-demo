@@ -264,14 +264,44 @@ dev->hw->rcc_device_name 读出 0x65af0000 垃圾（运行时指针实锤）
 但 scan→associate→DHCP 没走完（闭源 macsw 内部），与当年 26 轮 hunt 撞的是
 同一面墙（"asso_event_callback 没触发"）。
 
+### 2026-12-14 上午战报（v20~v31：12 轮烧录，三大实证突破）
+
+**① 射频链路全通（FIXED）**
+- v21：dt_auto_init 后补开 MAC/RF_CFG/SEC/DMA（bits 1-9）——v6 删旧预使能时
+  配置链还没通，从没测到扫描；不补这些位 scan_start 直接挂住
+- v22：scan_probe 改用 SDK 真实结构体（wifi_scan_config_t/ap_record_t）——
+  原 smk_scan_cfg 手工结构与真实布局错位，wpa 收到垃圾 bssid=9C:4F..freq=6000
+  → SCAN result=-2 被拒
+- **实测：`[SCAN] records ret=0 got=4`，扫到 xiaomi_103_301/fang/夏/卢守杨 四个真 AP** ✅
+
+**② 关联真的发生了（历史首次）**
+- v31：`[W] wm_nm_core: HOSTAPX is disconnect, reason is 3`——
+  **设备关联上用户热点后被 AP 断开（reason 3）**，且 `wpa_supplicant` 任务
+  （stk=12288）与 tcpip_thread 正常创建。形态与当年 hunt 的 reason 3 轮一致。
+
+**③ X 风暴机制 narrowed（未根除）**
+- v24：IPC 删除前下毒（type→Unknown）——堵 delete 后迟到调用的 UAF
+- v27：timer delete 修 UAF（解武装+不 free+trampoline 快照）
+- v31：Default_Handler 削为单次打点+停机——嵌套放大倍率从"每层一行全寄存器"
+  降到"每轮 2 行"，但 EPC=0 仍在（~130 次/秒），WDT 最终咬复位
+- **两个 instrumentation 教训（都是自己闯的祸）**：tick ISR 里周期性打印
+  （bt_putc 的 psrclr/psrset 在 ISR 内切中断→RTT 嵌套计数错乱→v20~v27 风暴
+  每轮必现）；idle hook 里周期性打印（v28/v29 开机 7s 必冻）。现已全部移除，
+  诊断只保留 X 现场的瞬时 dump。
+
+**当前总状态**：配置链 ✅ / 射频扫描 ✅ / 关联发生但被踢 ❌（storm 未除）
+
 ### 下一轮候选举措（按 ROI 排序）
 
-1. **ISPR 挂起位**：装配现场 ispr=0x08200000（I2S(23)+CRYPTION(27) 挂起且
-   CRYPTION 已使能）——WPA2 握手的 crypto 中断若无 handler 应答，PRF/PMK
-   派生会卡死。试：给 27/23 挂 no-op handler 或清 pending
-2. **scan 是否真跑**：SCAN_INTERVAL 1 已设但无 SCAN 命令/结果；用当年的 B
-   路线 scan_probe 直驱射频层，验证 RF 扫描本身是否工作
-3. **macsw 事件投递**：开 kicker 读的 v=事件位，看 scan 完成事件到没到 macsw
+1. **reason 3 的握手深挖**（当前最近的一步）：AP 接受了关联但踢人——典型
+   4-way 握手失败/组密钥超时。对照 OpenHarmony 版 wm_osal_liteos.c 的
+   sem/timer 语义差异；重点查 G-33 sha1_start 修复是否真覆盖了 WPA2 的
+   PRF 路径（psk → PMK 走 SHA1/AES，CRYPTION(27) 中断一直挂起未清）
+2. **X 风暴的 e/a 读出**： X 现场现为 2 行/轮（X+p 能出、e/a 被截断）——
+   改成奇偶轮交替（奇数轮打 X+p、偶数轮打 e+a），风暴中拿全 ISER/IABR，
+   确认 CRYPTION(27) 在风暴期间是否仍使能/活动
+3. **r10 成功形态复现**：当年唯一连接成功轮的共性是"无 X + kicker 的 start
+   在 SET_NETWORK 后才打出"——v31 已做到无 X 时段存在，需抓住窗口
 
 ### 下一轮选项（旧）：装配链已通，连接路径（conn 线程→
    nm_start→E 计划 fallback）还没实测。credential 请在自己串口终端里敲，
