@@ -679,6 +679,13 @@ wm_os_status_t wm_os_internal_queue_delete(wm_os_queue_t queue)
     return rt_mq_delete((rt_mq_t)queue) == RT_EOK ? WM_OS_SUCCESS : WM_OS_FAIL;
 }
 
+/* v87：队列句柄门控（对照 sem/event 的同款防呆）。v87 实锤：野/已释放
+ * 队列句柄进 rt_mq_send_wait 触发内核 RT_ASSERT(type != MessageQueue)
+ * → 断言处理器停车 → 调用线程（wm_nm）死亡 → nm 状态机停摆 → L2 连上但
+ * DHCP 永不启动（IP 层不通的直接原因）。RTT MessageQueue 对象类型 = 6。 */
+#define WM_Q_TYPE_OK(q) \
+    ((q) != RT_NULL && ((struct rt_object *)(q))->type == 6 /* RT_Object_Class_MessageQueue */)
+
 wm_os_status_t wm_os_internal_queue_send(wm_os_queue_t queue, void *msg)
 {
     /* v63 有界阻塞（回归修正）：v48 曾按官方字面语义用 0 超时，实测是回归——
@@ -687,6 +694,7 @@ wm_os_status_t wm_os_internal_queue_send(wm_os_queue_t queue, void *msg)
      * v47 实测过 nm 队列满 conn 线程 park，说明本系统线程调度比官方
      * FreeRTOS 慢（tick 率只有 300~600Hz），0 超时必丢。
      * 折中：等 1s（1000 tick）——消息不丢，也不会永久挂死。 */
+    if (!WM_Q_TYPE_OK(queue)) return WM_OS_FAIL;   /* v87：野句柄静默丢弃，不断言 */
     return rt_mq_send_wait((rt_mq_t)queue, &msg, sizeof(void *), 1000) == RT_EOK
            ? WM_OS_SUCCESS : WM_OS_FAIL;
 }
@@ -694,7 +702,9 @@ wm_os_status_t wm_os_internal_queue_send(wm_os_queue_t queue, void *msg)
 wm_os_status_t wm_os_internal_queue_send_to_front(wm_os_queue_t queue, void *msg)
 {   /* 官方 xQueueSendToFront(...,0)：插队 + 0 超时。rt_mq_urgent 仅阻塞版，
      * 先判满（entry>=max_msgs）再发，满则直接 FAIL（同官方语义）。 */
-    struct rt_messagequeue *mq = (struct rt_messagequeue *)queue;
+    struct rt_messagequeue *mq;
+    if (!WM_Q_TYPE_OK(queue)) return WM_OS_FAIL;   /* v87 */
+    mq = (struct rt_messagequeue *)queue;
     if (mq->entry >= mq->max_msgs) return WM_OS_FAIL;
     return rt_mq_urgent((rt_mq_t)queue, &msg, sizeof(void *)) == RT_EOK ? WM_OS_SUCCESS : WM_OS_FAIL;
 }
@@ -707,6 +717,7 @@ wm_os_status_t wm_os_internal_queue_receive(wm_os_queue_t queue, void **msg, uin
     rt_ssize_t e;
     void *item = RT_NULL;
     if (msg == RT_NULL) return WM_OS_INVALID;
+    if (!WM_Q_TYPE_OK(queue)) { *msg = RT_NULL; return WM_OS_FAIL; }   /* v87 */
     if (rt_interrupt_get_nest() > 0) e = rt_mq_recv((rt_mq_t)queue, &item, sizeof(void *), 0);
     else                             e = rt_mq_recv((rt_mq_t)queue, &item, sizeof(void *), WM_TICKS(wait_time));
     if (e >= 0) { *msg = item; return WM_OS_SUCCESS; }   /* >=0 = 收到字节数 */
@@ -1107,6 +1118,7 @@ wm_os_status_t wm_os_internal_mailbox_receive(wm_os_queue_t *mb, void **msg, uin
 /* queue 补充 */
 wm_os_status_t wm_os_internal_queue_forever_send(wm_os_queue_t *queue, void *msg)
 {   /* 官方 portMAX_DELAY：队列满时真等 */
+    if (!WM_Q_TYPE_OK(queue)) return WM_OS_FAIL;   /* v87 */
     return rt_mq_send_wait((rt_mq_t)queue, &msg, sizeof(void *), RT_WAITING_FOREVER) == RT_EOK
            ? WM_OS_SUCCESS : WM_OS_FAIL;
 }
