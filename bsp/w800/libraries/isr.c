@@ -22,6 +22,14 @@ void SysTick_Handler(void)
     { volatile uint32_t flag = *(volatile uint32_t *)0xE000E010u; RT_UNUSED(flag); }
     g_tick_ispr = *(volatile uint32_t *)0xE000E200u;
     g_tick_iabr = *(volatile uint32_t *)0xE000E300u;
+    /* 2026-12-14 恢复喂狗：第一晚清理 isr.c 时误删了 wdt_tick_feed 调用，
+     * 而 ota_init 一开机就上膛 30s WDT → 删除后无人喂 → 设备每 30s 重启
+     * （boot reason 反复出现、命令通道刚起来就被咬掉，v28 实测 30s 循环）。
+     * wdt_tick_feed 定义在 phase2/wm_osal_rtt.c（双心跳判定 + 完整重装序列）。 */
+    {
+        extern void wdt_tick_feed(void);
+        wdt_tick_feed();
+    }
 
     /* 2026-12-14 重大修正：tick ISR 里【只采样、不打印】！
      * ⚠️ 昨夜~今晨的 X 风暴（EPC=0 + 野指针进就绪表，25 轮未解）是我们自己
