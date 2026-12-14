@@ -1248,7 +1248,13 @@ wm_os_status_t wm_os_internal_queue_flush(wm_os_queue_t *queue)
 wm_os_status_t wm_os_internal_queue_remove(wm_os_queue_t *queue, void *msg)
 { (void)queue; (void)msg; return WM_OS_SUCCESS; }   /* RTT 无删单项，空实现 */
 int wm_os_internal_queue_is_empty(wm_os_queue_t *queue)
-{ return (rt_mq_recv((rt_mq_t)queue, RT_NULL, 0, 0) == -RT_ETIMEOUT) ? 1 : 0; }
+{
+    /* v102：旧实现 rt_mq_recv(q, NULL, 0, 0)——size=0 踩 RTT 的
+     * RT_ASSERT(size != 0)（与 v101 同族的返回值/参数语义坑，断言杀线程）。
+     * 改直接读 mq 的 entry 计数（门控同 WM_Q_TYPE_OK）。 */
+    if (!WM_Q_TYPE_OK(queue)) return 1;
+    return (((struct rt_messagequeue *)queue)->entry == 0) ? 1 : 0;
+}
 uint32_t wm_os_internal_queue_space_available(wm_os_queue_t *queue)
 { (void)queue; return 0; }   /* RTT 无官方计数 API，保守 0 */
 wm_os_status_t wm_os_internal_queue_peek(wm_os_queue_t *queue, void **msg, uint32_t wait_time)
