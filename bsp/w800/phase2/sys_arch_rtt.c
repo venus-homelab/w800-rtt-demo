@@ -181,7 +181,6 @@ void sys_mbox_free(sys_mbox_t *mbox)
 void sys_mbox_post(sys_mbox_t *mbox, void *msg)
 {
     if (mbox && *mbox && SMK_MBOX_Q_OK(*mbox)) {
-        SMK_LOG("post mbox=%p q=%p", (void *)mbox, *mbox);
         /* 官方阻塞语义：RTT mq_send 非阻塞，满则让出后重试 */
         while (rt_mq_send((rt_mq_t)*mbox, &msg, sizeof(void *)) != RT_EOK)
             rt_thread_mdelay(1);
@@ -193,7 +192,6 @@ void sys_mbox_post(sys_mbox_t *mbox, void *msg)
 err_t sys_mbox_trypost(sys_mbox_t *mbox, void *msg)
 {
     if (mbox && *mbox && SMK_MBOX_Q_OK(*mbox)) {
-        SMK_LOG("trypost mbox=%p q=%p", (void *)mbox, *mbox);
         return (rt_mq_send((rt_mq_t)*mbox, &msg, sizeof(void *)) == RT_EOK)
                ? ERR_OK : ERR_MEM;
     }
@@ -220,7 +218,8 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
 
     if ((mbox == RT_NULL) || (*mbox == SYS_MBOX_NULL) || !SMK_MBOX_Q_OK(*mbox)) return 0;
     if (msg == RT_NULL) msg = &dummy;
-    SMK_LOG("fetch mbox=%p q=%p to=%d", (void *)mbox, *mbox, (int)to);   /* v100 */
+    /* v106：fetch/post 打印已定位完毕，关闭——死循环刷屏会吃光串口带宽
+     * （实测 27 条/s × 50B = 115200 全带宽），ota/命令通道全灭。 */
     to = (timeout == 0) ? RT_WAITING_FOREVER : (rt_int32_t)timeout;
 
     ret = rt_mq_recv((rt_mq_t)*mbox, msg, sizeof(void *), to);
