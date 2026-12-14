@@ -104,6 +104,7 @@ def include_paths(bsp_dir, rtt_root):
         # wm_heap_patch / wm_drv_ops_hash_fix 需要的一批头
         os.path.join(sdk, 'components', 'driver', 'include'),
         os.path.join(sdk, 'components', 'wm_log', 'include'),
+        os.path.join(sdk, 'components', 'driver', 'include'),
         os.path.join(sdk, 'components', 'wm_debug', 'include'),
         os.path.join(sdk, 'components', 'wm_partition_table', 'include'),
         os.path.join(sdk, 'components', 'wm_heap', 'include'),

@@ -45,6 +45,13 @@
 #include <rtthread.h>
 #include <stdint.h>
 #include <string.h>
+/* sha1test：WPA2 PMK 派生的 SHA1 自测（手工 extern——applications 组不继承
+ * phase2 的 SDK include 路径。签名对齐 SDK 的 wm_drv_hash.h：ctx 由驱动内部
+ * memset+填状态，调用方只需给足缓冲区） */
+extern void *wm_drv_hash_init(const char *dev_name);
+extern int  wm_drv_sha1_start(void *dev, void *ctx);
+extern int  wm_drv_sha1_update(void *dev, void *ctx, const unsigned char *buf, unsigned int len);
+extern int  wm_drv_sha1_final(void *dev, void *ctx, unsigned char *out);
 
 #define PB8_DATAEN  (*(volatile uint32_t *)0x40011404u)
 #define PB8_DATA    (*(volatile uint32_t *)0x40011400u)
@@ -269,6 +276,7 @@ static void ota_xmodem_recv(unsigned int total_size)
 }
 
 static void th_dump_one(const char *name, rt_thread_t t);
+static void ota_cmd_sha1test(void);
 
 static void ota_cmd_exec(const char *line)
 {
@@ -338,6 +346,8 @@ static void ota_cmd_exec(const char *line)
         bt_str(ssid);
         bt_str("\r\n");
         smoke_entry(ssid, pwd);
+    } else if (line_is(line, "sha1test")) {
+        ota_cmd_sha1test();
     } else if (line_is(line, "th")) {
         /* 2026-12-13 resume-wifi 新增：线程表（finsh 卡住/被抢 RX 时的替代 ps）
          * 为什么不用 finsh 的 ps：finsh RX 走 uart0_rx 轮询线程，和本线程裸读
@@ -407,6 +417,51 @@ static void th_dump_one(const char *name, rt_thread_t t)
     bt_num((unsigned)t->stack_size);
     bt_str("\r\n");
 }
+
+/* ===== WPA2 密码学自测 =====
+ * 2026-12-14：reason 3（关联后被踢）指向 4-way 握手失败，而握手的第一步是
+ * 用 PSK 派生 PMK（PBKDF2-SHA1）。MD5 已被分区表校验证明正确，SHA1 从未
+ * 验证过。本命令算 SHA1("abc")，标准值：
+ *   a9993e364706816aba3e25717850c26c9cd0d89d
+ * 用法：sha1test
+ */
+static void ota_cmd_sha1test(void)
+{
+    void *dev;
+    unsigned char ctx[64];      /* 驱动内部布局，给足空间 */
+    unsigned char out[20];
+    int i;
+    static const char * const hexd = "0123456789abcdef";
+
+    bt_str("[sha1] test SHA1(\"abc\")...\r\n");
+
+    dev = wm_drv_hash_init("hash");
+    if (dev == RT_NULL) {
+        bt_str("[sha1] FAIL: wm_drv_hash_init\r\n");
+        return;
+    }
+
+    if (wm_drv_sha1_start(dev, &ctx) != 0) {
+        bt_str("[sha1] FAIL: sha1_start\r\n");
+        return;
+    }
+    if (wm_drv_sha1_update(dev, &ctx, (const unsigned char *)"abc", 3) != 0) {
+        bt_str("[sha1] FAIL: sha1_update\r\n");
+        return;
+    }
+    if (wm_drv_sha1_final(dev, &ctx, out) != 0) {
+        bt_str("[sha1] FAIL: sha1_final\r\n");
+        return;
+    }
+
+    bt_str("[sha1] result: ");
+    for (i = 0; i < 20; i++) {
+        bt_putc(hexd[out[i] >> 4]);
+        bt_putc(hexd[out[i] & 0xF]);
+    }
+    bt_str("\r\n[sha1] expect: a9993e364706816aba3e25717850c26c9cd0d89d\r\n");
+}
+
 
 static void ota_entry(void *param)
 {
