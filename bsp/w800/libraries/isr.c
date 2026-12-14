@@ -56,36 +56,13 @@ void SysTick_Handler(void)
     rt_interrupt_leave();
 }
 
-/* 2026-12-14：VIC/CORET 实况改到 idle hook 打印（线程上下文安全）。
- * 用途：连接静默期看中断子系统实况——哪个 IRQ 在活动/挂起、CORET 有没有
- * 被 SDK 重配（v26 实测启动时 RELOAD=0x3a97f=240MHz/1000Hz 正常）。 */
-static void smk_vic_idle_dump(void)
-{
-    extern void bt_str(const char *s);
-    extern void bt_hex(unsigned int v);
-    static unsigned int div = 0;
+/* 2026-12-14 教训归档：周期性的 VIC/CORET 打印【两个位置都闯过祸】——
+ * ①tick ISR 里打印：bt_putc 的 psrclr/psrset 在 ISR 内切中断 → RTT 嵌套
+ *   计数与 from/to_thread 错乱 → EPC=0 风暴（v20~v27 每轮必现）；
+ * ②idle hook 里打印：v28 挪过去后系统改成开机 ~7s 必冻（冻在打印中途）。
+ * 结论：诊断只留 X 异常现场的瞬时 dump（tick 采样的全局值 + 多行短输出），
+ * 不做任何周期性打印。 */
 
-    if (++div < 1000) return;   /* ~1s */
-    div = 0;
-
-    bt_str("\r\n[vic] e=");
-    bt_hex(*(volatile uint32_t *)0xE000E100u);
-    bt_str(" p=");
-    bt_hex(*(volatile uint32_t *)0xE000E200u);
-    bt_str(" a=");
-    bt_hex(*(volatile uint32_t *)0xE000E300u);
-    bt_str("\r\nct=");
-    bt_hex(*(volatile uint32_t *)0xE000E014u);   /* RELOAD */
-    bt_hex(*(volatile uint32_t *)0xE000E018u);   /* VAL */
-    bt_hex(*(volatile uint32_t *)0xE000E010u);   /* CSR */
-}
-
-static int smk_vic_dump_init(void)
-{
-    rt_thread_idle_sethook(smk_vic_idle_dump);
-    return 0;
-}
-INIT_APP_EXPORT(smk_vic_dump_init);
 
 /* 外设 IRQ 公共入口（Phase 3 WiFi/后续设备接） */
 void IRQ_Handler(void)
