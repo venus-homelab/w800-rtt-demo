@@ -367,7 +367,13 @@ wm_os_status_t wm_os_internal_task_del(wm_os_task_t task)
 {
     wm_task_rtt_t *w = (wm_task_rtt_t *)task;
     if (w == RT_NULL) return WM_OS_INVALID;
-    rt_thread_delete(w->thread);
+    /* v96：静态（系统对象）线程 rt_thread_delete 会触发 is_systemobject
+     * 断言（v95 实锤——blob 可能拿自建静态线程的句柄来删）。系统对象
+     * 不能 delete，挂起了事（静态内存本就不占堆）。 */
+    if (rt_object_is_systemobject((rt_object_t)w->thread))
+        rt_thread_suspend(w->thread);
+    else
+        rt_thread_delete(w->thread);
     rt_free(w);                     /* 回收包装；RTT idle 线程回收线程栈 */
     return WM_OS_SUCCESS;
 }
@@ -388,7 +394,11 @@ wm_os_status_t wm_os_internal_task_del_ex(void *handle, void (*freefun)(void *ar
 {
     wm_task_rtt_t *w = (wm_task_rtt_t *)handle;
     if (w == RT_NULL) return WM_OS_INVALID;
-    rt_thread_delete(w->thread);
+    /* v96：同 task_del——系统对象只能 suspend */
+    if (rt_object_is_systemobject((rt_object_t)w->thread))
+        rt_thread_suspend(w->thread);
+    else
+        rt_thread_delete(w->thread);
     if (freefun) {
         rt_base_t lv = rt_hw_interrupt_disable();
         if (smk_delex_n < SMK_DELEX_N) {
@@ -527,9 +537,12 @@ wm_os_status_t wm_os_internal_sem_create(wm_os_sem_t **sem, uint32_t cnt)
 static void smk_ipc_poison_and_delete(void *obj)
 {
     if (obj == RT_NULL) return;
-    /* type 在 rt_object 头部（与 rt_device/rt_thread 同布局）*/
-    ((struct rt_object *)obj)->type = RT_Object_Class_Unknown;
+    /* v96：先删后毒——RTT 的 rt_sem_delete 带 type==Semaphore 断言，先下毒
+     * 会把类型改成 Unknown 让自己踩断言（v95 实锤：墓地收割踩 L515）。
+     * 删除成功后再下毒（防迟到访问踩已释放内存；rt_sem_delete 已把对象从
+     * 链表摘除并 free，此时写类型字节是安全的“墓碑”）。 */
     rt_sem_delete((rt_sem_t)obj);   /* sem/mutex/event 的 delete 同走 ipc 链表 */
+    ((struct rt_object *)obj)->type = RT_Object_Class_Unknown;
 }
 
 static struct { rt_sem_t sem; rt_tick_t t_del; } smk_sem_gy[SMK_SEM_GY_N];
