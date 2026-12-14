@@ -171,7 +171,11 @@ static void conn_thread_entry(void *param)
 {
     struct conn_cfg_ { char ssid[33]; char pwd[65]; };
     struct conn_cfg_ *c = (struct conn_cfg_ *)param;
-    struct { const char *ssid; const char *pwd; } cfg = { c->ssid, c->pwd };
+    /* v85：空密码 → NULL。官方 wm_nm_wifi_param_is_valid 对空串直接判负
+     * （len < PWD_MIN），开放网络必须传 NULL（wm_nm_def.h 原话：
+     * "if authenticate mode is open, password = NULL"）。 */
+    struct { const char *ssid; const char *pwd; } cfg =
+        { c->ssid, (c->pwd[0] ? c->pwd : RT_NULL) };
     /* 2026-12-13 resume-wifi（深夜关键修正）：nm_start 返回后【立即】E 计划，
      * 不再等 15s。实测：wm_nm_start_wifi_station 占用 nm 期间定时器系统死亡
      * ——LED 冻住不闪、ota 命令通道失联（bt_getc 之后的 mdelay(10) 永不返回）、
@@ -1162,6 +1166,26 @@ void netinfo_probe(void)
             rt_kprintf("[F] dm: hw_init 前半跑过尾段未到 -> bbp/rc/MAC 写入链中断\n");
     }
 
+    /* v86：官方 API 读结构化 IP 信息（替代原“扫内存猜 IP”——.bss 漂移后
+     * 偏移不可靠）。wm_ip_addr_t 是 union，IPv4 在 .addr 字段（4 字节）。 */
+    {
+        extern int wm_nm_get_netif_ip_info(void *netif, void *ip_info);
+        struct { struct { unsigned int addr; } ip, mask, gw; } ipi;
+        void *nmnetif;
+        extern void *wm_nm_get_netif(void);
+        memset(&ipi, 0, sizeof(ipi));
+        nmnetif = (wm_nm_netif_t)wm_nm_get_netif();
+        rt_kprintf("[net] nm_netif=%p\n", (void *)nmnetif);
+        if (nmnetif && wm_nm_get_netif_ip_info((void *)nmnetif, &ipi) == 0) {
+            rt_kprintf("[net] ip=%u.%u.%u.%u mask=%u.%u.%u.%u gw=%u.%u.%u.%u\n",
+                       ipi.ip.addr & 0xFF, (ipi.ip.addr >> 8) & 0xFF,
+                       (ipi.ip.addr >> 16) & 0xFF, (ipi.ip.addr >> 24) & 0xFF,
+                       ipi.mask.addr & 0xFF, (ipi.mask.addr >> 8) & 0xFF,
+                       (ipi.mask.addr >> 16) & 0xFF, (ipi.mask.addr >> 24) & 0xFF,
+                       ipi.gw.addr & 0xFF, (ipi.gw.addr >> 8) & 0xFF,
+                       (ipi.gw.addr >> 16) & 0xFF, (ipi.gw.addr >> 24) & 0xFF);
+        }
+    }
     netif = wm_netif_get_netif(0);          /* WM_NETIF_TYPE_WIFI_STA=0 */
     rt_kprintf("[net] netif=%p\n", netif);
     if (!netif) return;
