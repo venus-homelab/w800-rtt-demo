@@ -97,6 +97,15 @@ u32_t sys_arch_sem_wait(sys_sem_t *sem, u32_t timeout)
     to = (timeout == 0) ? RT_WAITING_FOREVER : (rt_int32_t)timeout; /* 1ms=1tick */
 
     ret = rt_sem_take((rt_sem_t)*sem, to);
+    /* v110：API_CALL 完成信号观测（netifapi 的 set_up/dhcpc 都走
+     * tcpip_api_call → post + sem_signal；nm 等这个 sem——若永不 signalled
+     * 则 connect_handle 停在那）。 */
+    {
+        static unsigned int sc = 0;
+        if ((++sc & 0x0F) == 1)
+            rt_kprintf("[sys] sem_wait %s #%u to=%d\n",
+                       (ret == RT_EOK) ? "OK" : "TO", sc, (int)to);
+    }
     return (ret == RT_EOK) ? 0 : SYS_ARCH_TIMEOUT;
 }
 
@@ -231,9 +240,17 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
      * 判 tcpip 线程是否真的在消费 netifapi 消息（lwip_netif_init 未执行
      * 的下一环排查）。 */
     {
+        /* v108v2：按 tcpip_msg 真实布局解消息（tcpip.c：type 在首字段，
+         * msg 联合体紧随）。type: 1=API 2=API_CALL 3=INPKT 4=TIMEOUT...
+         * 打 type + 各型首函数指针——看 netif_add 的消息有没有来过。 */
         static unsigned int fc = 0;
-        if ((++fc & 0x0F) == 1)
-            rt_kprintf("[sys] fetch OK #%u msg=%p caller=%p\n", fc, *msg,
+        unsigned int *m = (unsigned int *)*msg;
+        unsigned int type = m ? m[0] : 0xFFFFFFFFu;
+        if ((++fc <= 10) || ((fc & 0x3F) == 1))
+            rt_kprintf("[sys] fetch #%u type=%u msg=%p fn=%p sem=%p caller=%p\n",
+                       fc, type, (void *)*msg,
+                       (m && type <= 6) ? (void *)m[2] : RT_NULL,
+                       (m && type == 2) ? (void *)m[3] : RT_NULL,
                        __builtin_return_address(0));
     }
     return 0;

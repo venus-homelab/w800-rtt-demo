@@ -626,7 +626,11 @@ void smoke_entry(const char *ssid, const char *pwd)
             else rt_kprintf("[pprobe] create fail\n");
         }
         {
-            struct { const char *ssid; const char *pwd; } cfg = { ssid, pwd };
+            /* v111：这里也补 v85 的空密码→NULL 转换（v85 只修了 conn 线程
+             * 分支，此分支漏了——"wifi SSIDA " 尾空格 → pwd="" → 官方
+             * param_is_valid 拒绝 → ret=-3 config error） */
+            struct { const char *ssid; const char *pwd; } cfg =
+                { ssid, (pwd[0] ? pwd : RT_NULL) };
             int ret = wm_nm_start_wifi_station(&cfg);
             rt_kprintf("[wifi] start ret=%d state=%d\n", ret, wm_nm_get_wifi_station_state());
         }
