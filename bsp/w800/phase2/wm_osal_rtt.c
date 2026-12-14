@@ -557,6 +557,13 @@ static void smk_sem_gy_reap(void)
     rt_base_t lv = rt_hw_interrupt_disable();
     int k;
     for (k = smk_sem_gy_n - 1; k >= 0; k--) {
+        /* v95：ctrl_iface 同址复用会让 sem 地址已被释放/复用，直接删除踩
+         * type 断言（v94 实锤 rt_sem_delete L515）。类型不对=已没了。 */
+        if (rt_object_get_type((rt_object_t)smk_sem_gy[k].sem) != RT_Object_Class_Semaphore) {
+            smk_sem_gy[k] = smk_sem_gy[smk_sem_gy_n - 1];
+            smk_sem_gy_n--;
+            continue;
+        }
         if (now - smk_sem_gy[k].t_del > (rt_tick_t)5000) {
             rt_sem_t dead = smk_sem_gy[k].sem;
             smk_sem_gy[k] = smk_sem_gy[smk_sem_gy_n - 1];
