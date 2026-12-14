@@ -23,29 +23,14 @@ void SysTick_Handler(void)
     g_tick_ispr = *(volatile uint32_t *)0xE000E200u;
     g_tick_iabr = *(volatile uint32_t *)0xE000E300u;
 
-    /* 2026-12-14 resume-wifi：每 1 秒打一次 VIC 三态（iser/ispr/iabr）。
-     * 用途：连接静默期（nm_start 之后 scan/associate 无输出）直接看中断子系统
-     * 实况——哪个 IRQ 在活动（iabr）/挂起（ispr）。bt_* 裸通道不占 console 锁。 */
-    if (++g_irq_dump_cnt >= 1000)
-    {
-        extern void bt_str(const char *s);
-        extern void bt_hex(unsigned int v);
-        g_irq_dump_cnt = 0;
-        bt_str("\r\n[vic] e=");
-        bt_hex(*(volatile uint32_t *)0xE000E100u);
-        bt_str(" p=");
-        bt_hex(g_tick_ispr);
-        bt_str(" a=");
-        bt_hex(g_tick_iabr);
-        /* 2026-12-14：CORET 实况。v25 实测 kicker 的 mdelay(2000) 只睡
-         * ~65ms（快 30 倍）——SDK 在自己的时钟初始化里很可能重配了 CORET
-         * （我们按 240MHz/1000Hz 配 RELOAD=239999，SDK 的 DT 语义是
-         * CPU=80MHz→159999）。tick 错位会让 SDK 侧所有超时紊乱。 */
-        bt_str("\r\nct=");
-        bt_hex(*(volatile uint32_t *)0xE000E014u);   /* RELOAD */
-        bt_hex(*(volatile uint32_t *)0xE000E018u);   /* VAL */
-        bt_hex(*(volatile uint32_t *)0xE000E010u);   /* CSR */
-    }
+    /* 2026-12-14 重大修正：tick ISR 里【只采样、不打印】！
+     * ⚠️ 昨夜~今晨的 X 风暴（EPC=0 + 野指针进就绪表，25 轮未解）是我们自己
+     * 造成的：bt_str/bt_hex → bt_putc 里的 `psrclr ee,ie`/`psrset ee,ie` 会在
+     * ISR 内部反复开关中断 → RT-Thread 的中断嵌套计数与
+     * rt_interrupt_from/to_thread 全部错乱 → 野指针（正是那两个 .bss 变量
+     * 自身的地址：0x20009ff8=rt_interrupt_to_thread）进就绪表 → EPC=0 风暴。
+     * v20 加入 tick 打印后风暴才成为每轮必现，时间线实锤。
+     * 打印改到 idle hook（线程上下文，无 psr 切换风险）。 */
     /* 2026-12-14 resume-wifi（修正）：每毫秒重屏蔽 WiFi 用不到的中断。
      * ⚠️ 昨夜重大笔误：之前写的是 0xE000E104——那是 ISER1（第二组 SET-ENABLE），
      * 不是 ICER！屏蔽完全没生效（v14~v19 的"无风暴"是形态轮换的巧合）。
@@ -62,6 +47,37 @@ void SysTick_Handler(void)
     rt_tick_increase();
     rt_interrupt_leave();
 }
+
+/* 2026-12-14：VIC/CORET 实况改到 idle hook 打印（线程上下文安全）。
+ * 用途：连接静默期看中断子系统实况——哪个 IRQ 在活动/挂起、CORET 有没有
+ * 被 SDK 重配（v26 实测启动时 RELOAD=0x3a97f=240MHz/1000Hz 正常）。 */
+static void smk_vic_idle_dump(void)
+{
+    extern void bt_str(const char *s);
+    extern void bt_hex(unsigned int v);
+    static unsigned int div = 0;
+
+    if (++div < 1000) return;   /* ~1s */
+    div = 0;
+
+    bt_str("\r\n[vic] e=");
+    bt_hex(*(volatile uint32_t *)0xE000E100u);
+    bt_str(" p=");
+    bt_hex(*(volatile uint32_t *)0xE000E200u);
+    bt_str(" a=");
+    bt_hex(*(volatile uint32_t *)0xE000E300u);
+    bt_str("\r\nct=");
+    bt_hex(*(volatile uint32_t *)0xE000E014u);   /* RELOAD */
+    bt_hex(*(volatile uint32_t *)0xE000E018u);   /* VAL */
+    bt_hex(*(volatile uint32_t *)0xE000E010u);   /* CSR */
+}
+
+static int smk_vic_dump_init(void)
+{
+    rt_thread_idle_sethook(smk_vic_idle_dump);
+    return 0;
+}
+INIT_APP_EXPORT(smk_vic_dump_init);
 
 /* 外设 IRQ 公共入口（Phase 3 WiFi/后续设备接） */
 void IRQ_Handler(void)
