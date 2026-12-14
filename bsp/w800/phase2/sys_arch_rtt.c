@@ -260,6 +260,23 @@ void sys_lwip_netconn_thread_sem_del(void *tcb)
     rt_thread_t t = (rt_thread_t)tcb;
     int i;
     rt_base_t level = rt_hw_interrupt_disable();
+
+    /* 2026-12-14 resume-wifi（重大 bug 修复）：
+     * lwip 的 netconn_thread_cleanup() 会以 NULL 调用本函数
+     * （lwipopts.h: LWIP_NETCONN_THREAD_SEM_FREE() = sys_lwip_netconn_thread_sem_del(NULL)）。
+     * 旧实现把 NULL 当线程 ID 去比对槽位：空闲槽 tid 恰为 NULL → 命中并
+     * delete 那个槽的 sem。若该 sem 已被别的线程登记或已删 →
+     * rt_sem_delete 在半坏对象上做 rt_list_remove → 把 pending 值（如
+     * remaining_tick=0x30）写进 rt_thread_priority_table[0].next
+     * → 调度表损坏 → 野线程 → EPC=0 X 风暴（v1~v40 四十轮未解的总根因）。
+     * 语义：tcb==NULL 表示"当前线程"（lwip 的约定），不是"通配所有槽"。 */
+    if (t == RT_NULL)
+        t = rt_thread_self();
+    if (t == RT_NULL) {
+        rt_hw_interrupt_enable(level);
+        return;
+    }
+
     for (i = 0; i < NCONN_SEM_SLOTS; i++) {
         if (g_nconn_sem[i].tid == t) {
             if (g_nconn_sem[i].sem != SYS_SEM_NULL)
