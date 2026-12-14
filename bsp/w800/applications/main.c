@@ -501,6 +501,9 @@ static void ota_cmd_sha1test(void)
     bt_str("[sha1] test SHA1(\"abc\")...\r\n");
 
     dev = wm_drv_hash_init("hash");
+    bt_str("[sha1] hash_init dev=");
+    bt_hex((unsigned int)(rt_uintptr_t)dev);
+    bt_str("\r\n");
     if (dev == RT_NULL) {
         bt_str("[sha1] FAIL: wm_drv_hash_init\r\n");
         return;

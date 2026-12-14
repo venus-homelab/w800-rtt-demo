@@ -27,6 +27,7 @@
 #include "wm_hal_hash.h"
 
 #define LOG_TAG "drv_hash"
+extern void rt_kprintf(const char *fmt, ...);
 #include "wm_log.h"
 
 /* G-33 取证打印（直出，不受 log 级别门控） */
@@ -119,11 +120,17 @@ static void hfix_forensic(wm_device_t *device, wm_drv_hash_cfg_t *ctx,
 }
 
 
+/* v75：互斥量只创建一次并持久化——避免每次 hash 调用都踩堆（实测堆在
+ * WiFi 装配后不可靠）。创建失败保持 NULL，acquire/release 走无锁放行
+ * （本驱动全局单线程使用：wpa 的 PMK 派生串行，无锁不丢正确性）。 */
 wm_os_mutex_t *mutex_for_gpsec = NULL;
 wm_os_status_t wm_drv_creat_gpsec_mutex(void)
 {
     if (mutex_for_gpsec == NULL) {
-        return wm_os_internal_mutex_create(&mutex_for_gpsec);
+        wm_os_status_t r = wm_os_internal_mutex_create(&mutex_for_gpsec);
+        rt_kprintf("[hfix] gpsec mutex create -> %p (ret=%d)\n",
+                   (void *)mutex_for_gpsec, (int)r);
+        return r;
     }
     return WM_OS_STATUS_SUCCESS;
 }
@@ -142,6 +149,8 @@ wm_os_status_t wm_drv_release_gpsec_mutex(void)
     }
     return wm_os_internal_mutex_release(mutex_for_gpsec);
 }
+
+static wm_device_t *hfix_dt_get(const char *want);   /* v77 前向声明（定义见 API 层前） */
 
 static int wm_w800_drv_hash_init(wm_device_t *device)
 {
@@ -165,15 +174,14 @@ static int wm_w800_drv_hash_init(wm_device_t *device)
 
     drv_dev = (wm_drv_hash_data_t *)dev->drv;
     if (drv_dev == NULL) {
-        drv_dev = calloc(1, sizeof(wm_drv_hash_data_t));
-        if (!drv_dev) {
-            WM_DRV_HASH_TRACE_FAIL();
-            dev->state = WM_DEV_ST_UNINIT;
-            return WM_ERR_NO_MEM;
-        }
+        /* v75：静态单例替换 calloc——实测本环境 SDK 堆在 WiFi 装配后 calloc
+         * 返回 NULL（ret=-2 NO_MEM 的总根因），hash 驱动全局唯一，单例无语义损失 */
+        static wm_drv_hash_data_t hfix_drv;
+        memset(&hfix_drv, 0, sizeof(hfix_drv));
+        drv_dev = &hfix_drv;
     }
 
-    if ((drv_dev->clock_dev = wm_dt_get_device_by_name(dev->hw->rcc_device_name)) == NULL) {
+    if ((drv_dev->clock_dev = hfix_dt_get(dev->hw->rcc_device_name)) == NULL) {
         /* 2026-12-13 resume-wifi 取证：dev/hw/rcc_name 实指打印。
          * 正确值：hw=0x08087134(dt_hw_hash, map 实锤)、rcc_name→"rcc"字符串。
          * 症状：rcc_device_name 读出空串（"not found device  in the dt table"）。 */
@@ -475,12 +483,66 @@ const wm_drv_hash_ops_t wm_drv_hash_ops = {
 };
 /* ===== API 层（原 wm_drv_hash.c 逐行搬入，使 libdriver.a 的 wm_drv_hash.c.obj
  * 不再被拉入——它文本 include 了官方版 ops，符号会与本文件冲突） ===== */
+/* v77：DT 查询兜底助手。本环境 wm_dt_get_device_by_name 对【所有】设备返回
+ * NULL（v70 实证 crypto/rng/rcc/adc 全 0；其 .bss 索引/链表疑被腐化，
+ * WiFi 栈靠 dt_auto_init 直巡段才活）。先试官方接口，败则直巡
+ * .wm_dt_table 段、按官方 dt_add_device 姿势建【静态单例】设备
+ * （不碰堆——v75 实证该堆此时 calloc 返回 NULL）。 */
+#define HFIX_DT_SLOTS 4
+static wm_device_t hfix_dt_slot[HFIX_DT_SLOTS];
+static int hfix_dt_slot_n = 0;
+static wm_device_t *hfix_dt_get(const char *want)
+{
+    extern const unsigned int wm_dt_table_start;
+    extern const unsigned int wm_dt_table_end;
+    struct dt_ent { char *dev_name; void *hw_addr; void *ops_addr; };
+    struct dt_idx { char *table_name; uint32_t entry_count; struct dt_ent *table_addr; };
+    struct dt_idx *ti;
+    unsigned int n_tab, t, e;
+    wm_device_t *d;
+    int i;
+
+    if (!want) return NULL;
+    d = wm_dt_get_device_by_name(want);
+    if (d) return d;
+    for (i = 0; i < hfix_dt_slot_n; i++)
+        if (hfix_dt_slot[i].name && !strcmp(hfix_dt_slot[i].name, want))
+            return &hfix_dt_slot[i];
+    ti = (struct dt_idx *)&wm_dt_table_start;
+    n_tab = ((unsigned int)(uintptr_t)&wm_dt_table_end - (unsigned int)(uintptr_t)&wm_dt_table_start)
+            / sizeof(struct dt_idx);
+    for (t = 0; t < n_tab; t++) {
+        for (e = 0; e < ti->entry_count; e++) {
+            struct dt_ent *en = &ti->table_addr[e];
+            if (en->dev_name && en->hw_addr && en->ops_addr && !strcmp(en->dev_name, want)) {
+                if (hfix_dt_slot_n >= HFIX_DT_SLOTS) return NULL;
+                d = &hfix_dt_slot[hfix_dt_slot_n++];
+                memset(d, 0, sizeof(*d));
+                d->name = en->dev_name;
+                d->hw   = en->hw_addr;
+                d->ops  = en->ops_addr;
+                return d;
+            }
+        }
+        ti++;
+    }
+    return NULL;
+}
+
 wm_device_t *wm_drv_hash_init(const char *dev_name)
 {
-    int ret          = WM_ERR_SUCCESS;
-    wm_device_t *dev = wm_dt_get_device_by_name(dev_name);
-    WM_DRV_HASH_ASSERT_PARAM_RET(dev, NULL);
+    int ret = WM_ERR_SUCCESS;
+    wm_device_t *dev;
+
+    /* v77：官方查询 + 段直巡兜底（DT 查询在本环境全灭，见 hfix_dt_get 注释） */
+    dev = hfix_dt_get(dev_name);
+    if (dev == NULL) {
+        rt_kprintf("[hfix] hash_init: dt get '%s' FAIL (even manual)\n",
+                   dev_name ? dev_name : "(null)");
+        return NULL;
+    }
     ret = ((wm_drv_hash_ops_t *)dev->ops)->init(dev);
+    rt_kprintf("[hfix] hash_init: ops->init ret=%d\n", ret);
     return (ret == WM_ERR_ALREADY_INITED || ret == WM_ERR_SUCCESS ? dev : NULL);
 }
 

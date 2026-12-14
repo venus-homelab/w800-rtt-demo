@@ -211,11 +211,14 @@ static void conn_thread_entry(void *param)
         }
         smk_led_blink(3);
     }
-    if (0)
+    if (1)
     {
-        /* E 计划：绕开 nm ctrl 路径直连 wifi 层（r25 骨架，v15~v18 实测能灌入
-         * 配置但 AP 无关联——nm 内部才包办 scan/associate，故 v19 起改用官方
-         * nm_start 路径；本块保留备查）
+        /* v66 判决实验：nm_start 之后紧接着直连 wifi 层（set_config +
+         * connect），绕开 nm 的 ctrl/消息链做关联。nm 路径 reason 1 无限
+         * 重试；若本路径能触发 AP 关联（SDK 日志出现 auth/assoc 成功、
+         * 或 reason 变化），则病灶在 nm 消息链；若同样失败，则在下层
+         * wifi/RF（ft 区没了之后的默认发射参数）。 */
+        /* E 计划：绕开 nm ctrl 路径直连 wifi 层
          * 2026-12-13 修正：以前传 {char*,char*} 指针对充 wm_wifi_config_t
          *（SDK 是 union+定长数组），set_config 必然 -20003；现引 wm_wifi.h
          * 用真实类型 memcpy 进数组（v18 根因修复后实测 ret=0）。 */
