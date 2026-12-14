@@ -264,6 +264,32 @@ dev->hw->rcc_device_name 读出 0x65af0000 垃圾（运行时指针实锤）
 但 scan→associate→DHCP 没走完（闭源 macsw 内部），与当年 26 轮 hunt 撞的是
 同一面墙（"asso_event_callback 没触发"）。
 
+### 2026-12-14 午后追加（v32/v33：WPA2 认证层取证）
+
+**v32 sha1test 自测**：冷启动直测失败（`heap.end==0`——wm_heap 要装配后才初始化），
+但暴漏一个重要事实：**SDK 侧分配在装配前全挂**（ota 线程裸调 `wm_drv_hash_init` 无效）。
+
+**v33 X 现场奇偶轮 + v31 单点停机 = 拿到最干净的一次异常现场**：
+
+```
+[ctrl] cmd=SCAN | reply=0x00000000 | result=0      ← scan 命令成功下发
+[sewa] th=wpa_supplic sem=…                        ← wpa 任务活着
+[sewa] th=macsw sem=…                              ← macsw 处理中
+X 00000000/deadbeee                                 ← 单点异常，系统停机
+p=0x08200000                                        ← ISPR: I2S(23)+CRYPTION(27) 挂起
+```
+
+**解读**：
+- SCAN 走的是 wpa ctrl 路径（result=0），wpa_supplicant 任务正常创建（stk=12288，
+  来自 osal 的 ×2 扩容）+ 正常参与 sem 交换 → **协议栈骨架是活的**
+- 异常：EPC=0（NULL 函数指针调用）+ **CR4=0xdeadbeee ≈ rt_hw_stack_init 的哨兵
+  填充 0xdeadbeef** → CPU 恢复的寄存器现场来自一片**从未真正初始化的栈区域**
+- ISPR 恒为 0x08200000：I2S(23) 挂起（未使能，无害）+ **CRYPTION(27) 挂起且使能**
+
+**认证链现状**：关联曾成功（reason 3，v31）→ 现在固定死在 SCAN 处理中的 NULL 调用。
+下一步 = 找这个 NULL 调用者（对照当年 hunt 的 caller 反汇编法，目标在
+wpa scan2/eloop 回调表）。
+
 ### 2026-12-14 上午战报（v20~v31：12 轮烧录，三大实证突破）
 
 **① 射频链路全通（FIXED）**
