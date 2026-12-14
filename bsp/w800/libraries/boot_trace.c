@@ -82,19 +82,27 @@ void bt_mark(char c)
         /* ispr/iabr 用 tick ISR 采样的全局值（风暴中现读寄存器会被打断打不完，
          * 全局值一次内存读即可完成） */
         extern volatile unsigned int g_tick_ispr, g_tick_iabr;
-        /* 2026-12-14：拆成多行短输出。单行合计约 34 字符，正好卡在
-         * bt_putc guard 的风暴截断边缘（实测 e=/a= 从未打出过）。
-         * 每行 ≤20 字符即可在风暴中幸存。 */
-        bt_putc('\r'); bt_putc('\n');
-        bt_putc('p'); bt_putc('=');
-        bt_hex(g_tick_ispr);
-        bt_putc('\r'); bt_putc('\n');
-        bt_putc('e'); bt_putc('=');
-        bt_hex(*(volatile unsigned int *)0xE000E100u);
-        bt_putc('\r'); bt_putc('\n');
-        bt_putc('a'); bt_putc('=');
-        bt_hex(g_tick_iabr);
-        bt_putc('\r'); bt_putc('\n');
+        /* 2026-12-14：奇偶轮交替！单轮里四行（X/p/e/a）总长 ~50 字符，风暴中
+         * 只有前 ~35 字符能出去（e/a 从未打出）。改成：奇数轮只打 X+p（挂起位），
+         * 偶数轮只打 e+a（使能/活动位）——每轮 ≤20 字符，两轮拿全。 */
+        {
+            static unsigned int xpar = 0;
+            extern volatile unsigned int g_tick_ispr, g_tick_iabr;
+
+            xpar++;
+            if (xpar & 1) {
+                bt_putc('\r'); bt_putc('\n');
+                bt_putc('p'); bt_putc('=');
+                bt_hex(g_tick_ispr);          /* 挂起 */
+            } else {
+                bt_putc('\r'); bt_putc('\n');
+                bt_putc('e'); bt_putc('=');
+                bt_hex(*(volatile unsigned int *)0xE000E100u);   /* 使能 */
+                bt_putc(' '); bt_putc('a'); bt_putc('=');
+                bt_hex(g_tick_iabr);          /* 活动 */
+            }
+            bt_putc('\r'); bt_putc('\n');
+        }
     }
 }
 
