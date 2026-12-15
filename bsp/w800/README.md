@@ -461,3 +461,37 @@ API_CALL 永不 signal → nm 卡 CONNECTING。
 - `wifi mqtt`（broker=192.168.xx.x:1883，本机 mosquitto）
 - `tcp <ip> <port>`（TCP 连通性探测）
 - `dbg status|on|off|log|sys`（调试打印动态开关）
+
+---
+
+## v161（2026-12-15）：WPA2 全通 —— PMK 强制注入修复 blob 配置管道
+
+### 一句话
+WPA2 卡在 reason 15（4-way 超时）5 天，根因是**预编译 blob 把错误 PMK 注入
+wpa_sm**（`36 8e c6 47...` 恒定垃圾值）；用 `--wrap wpa_sm_set_pmk` 强制注入
+按 shell 凭据预算的正确 PMK，握手立刻全通（connected + DHCP 192.168.210.51）。
+tag `v0.2.0` = WiFi 里程碑（WPA2 + DHCP + IP 全通）。
+
+### 改动文件
+| 文件 | 作用 |
+|---|---|
+| `phase2/eapol_hook.c` | **新增（生产态）**：wrap `wpa_sm_set_pmk` 强制注入 PMK |
+| `phase2/smoke_entry.c` | smoke_entry 入口存凭据 + 连接前预算 PMK（一次） |
+| `SConstruct` | `--wrap` 只留 `wpa_sm_set_pmk`（功能性） |
+| `applications/main.c` | 诊断 shell：`hmactest`（HMAC-SHA1 对拍）、`pmktest`（PBKDF2 对拍） |
+| `phase2/wm_drv_ops_hash_fix.c` | G-152 SHA1 状态池/.bss 槽位（诊断过程产物，保留更稳的实现） |
+
+### 复现/验证命令
+```
+wifi SSIDA XXXXXXXX        # 连接（自动预算 PMK 并强制注入）
+wifi info                  # 看 nm state / IP
+hmactest                   # HMAC-SHA1 自拍（应与主机 python 一致）
+pmktest                    # PBKDF2 自拍（blob 版 vs 手搓版）
+```
+
+### 遗留
+- PMK 强制注入是"绕过 blob 坏管道"的修法；更正统的修法是找到
+  `wpa_config_update_psk`/`wpa_supplicant_set_suites` 管道为何注入垃圾
+  （wpa_ssid 实例不一致嫌疑：upd_psk 写的 struct 与 set_suites 读的不是同一个）。
+- MQTT：手机热点网段 192.168.210.x 与 broker（192.168.xx.x:1883）不同网段，
+  需用户决策 broker 位置或改用可达 AP。
