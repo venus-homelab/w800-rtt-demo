@@ -508,7 +508,8 @@ wm_device_t *wm_drv_hash_init(const char *dev_name)
         return NULL;
     }
     ret = ((wm_drv_hash_ops_t *)dev->ops)->init(dev);
-    rt_kprintf("[hfix] hash_init: ops->init ret=%d\n", ret);
+    rt_kprintf("[hfix] hash_init: ops->init ret=%d caller=%p\n", ret,
+               __builtin_return_address(0));
     return (ret == WM_ERR_ALREADY_INITED || ret == WM_ERR_SUCCESS ? dev : NULL);
 }
 
