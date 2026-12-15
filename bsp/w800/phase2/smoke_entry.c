@@ -960,6 +960,51 @@ void smoke_entry(const char *ssid, const char *pwd)
     }
 
 
+    /* v163：连接幂等闸门。实测（用户观察）：首连成功后再发 wifi 命令必失败
+     * ——已 GOT_IP 状态下重走 wm_nm_wifi_station_start 会与 nm 状态机冲突。
+     * 策略（用户方案）：
+     *   已连接(CONNECTED=2/GOT_IP=4) + 同 SSID → 直接返回（幂等，啥也不干）
+     *   已连接 + 不同 SSID → 先 disconnect 等断开再继续下述连接流程
+     *   未连接 → 原流程
+     * 当前 SSID 读 nm 侧 sta_config（wm_wifi_get_config 官方 API，不摸地址）。 */
+    if (ssid) {
+        int st_now = wm_nm_get_wifi_station_state();
+        if (st_now == 2 || st_now == 4) {
+            extern int wm_wifi_get_config(int iftype, void *cfg);
+            wm_wifi_config_t cur;      /* 官方 union：sta.ssid[] 读当前配置 */
+            int same = 0;
+            rt_memset(&cur, 0, sizeof(cur));
+            if (wm_wifi_get_config(WM_WIFI_IF_STA, &cur) == 0) {
+                unsigned int i;
+                for (i = 0; i < 32; i++) {
+                    if (cur.sta.ssid[i] != (unsigned char)ssid[i]) break;
+                    if (!ssid[i]) { same = 1; break; }
+                }
+            }
+            if (same) {
+                rt_kprintf("[smk] 0 already connected (state=%d) same ssid -> skip\n", st_now);
+                {
+                    extern volatile unsigned char g_hb_ota;
+                    g_hb_ota = 1;   /* 续心跳即可返回 */
+                }
+                return;
+            }
+            rt_kprintf("[smk] 0 connected(state=%d) but different ssid -> disconnect first\n", st_now);
+            {
+                extern int wm_wifi_disconnect(void);
+                int w;
+                wm_wifi_disconnect();
+                for (w = 0; w < 50; w++) {          /* 等断开，最多 5s */
+                    if (wm_nm_get_wifi_station_state() != 2 &&
+                        wm_nm_get_wifi_station_state() != 4) break;
+                    rt_thread_mdelay(100);
+                }
+                rt_kprintf("[smk] 0 disconnect done, state=%d\n",
+                           wm_nm_get_wifi_station_state());
+            }
+        }
+    }
+
     if (ssid) {
         /* G-46：连接流程搬到一次性线程。G-45 实锤：wm_nm_start_wifi_station 是
          * 同步阻塞调用(等 nm 回复sem)——而连接其实成功了(nm "is connected"、
