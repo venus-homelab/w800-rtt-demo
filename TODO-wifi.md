@@ -108,3 +108,17 @@
   或 wpa_supplicant 的 assoc 请求参数问题
 - 下一步：抓 wpa_supplicant 的 mlme 状态（无 ctrl iface 可用——
   ctrl 全局仅 AP 侧初始化）；或对比官方 SDK 例程的 assoc 参数
+
+### WPA2 下一步具体方向（明日续）
+- 官方配置差异点：CONFIG_WPA_SUPPLICANT_HARD_CRYPTO_ENABLED=1（硬件加密
+  GPSEC）、SAE=1。我们的固件用同一份 wmsdk_config 构建，理应相同。
+- 但我们替换了 sys_arch/memp 等——wpa 的 HARD_CRYPTO 路径若依赖
+  GPSEC 中断（CRYPTION 27）或硬件信号量，可能在我们环境里行为不同
+  （历史上 CRYPTION(27) 中断一直 ispr 挂起状态，v62 前被每 tick 屏蔽）。
+- 具体实验：
+  1. dump CRYPTION 中断状态（ISER/ISPR bit27）在关联失败时刻的值
+  2. 检查 GPSEC 的 mutex（gpsec 互斥量已静态化 v75——确认被正确 create）
+  3. 对比开放网络连接时 CRYPTION 中断是否被服务过
+- 另一假设：auth 之后的 assoc request 帧由 wpa 组包（含 RSN IE），
+  组包或发送路径（tls_wl_if_send_eapol 类似物）在我们环境失败——
+  需要在 macsw 驱动层挂发送计数（预编译库，只能靠寄存器/内存探测）。
