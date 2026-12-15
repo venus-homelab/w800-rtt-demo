@@ -194,6 +194,46 @@ void __wrap_wpa_sm_set_pmk(void *sm, const unsigned char *pmk, unsigned int pmk_
     __real_wpa_sm_set_pmk(sm, pmk, pmk_len);
 }
 
+/* ============ 8. v149：wpa_ssid->psk 派生入参 ============
+ * v148d 实锤：wpa_sm_set_pmk 的值来自 set_suites 的 ssid->psk（+0x46），
+ * 而 psk 由 wpa_config_update_psk 计算：PBKDF2(passphrase=*(ssid+0x6c),
+ * salt=*(ssid+0x10), salt_len=*(ssid+0x14), 4096) → ssid+0x46。
+ * 实测算出的 36 8e c6 47... ≠ PBKDF2("XXXXXXXX", "SSIDA")=4f935cb8...
+ * 直接把这三个入参打出来，一眼定位是哪一个被写错。 */
+extern void __real_wpa_config_update_psk(void *ssid);
+void __wrap_wpa_config_update_psk(void *ssid)
+{
+    char *sp = *(char **)((char *)ssid + 0x6c);
+    char *ss = *(char **)((char *)ssid + 0x10);
+    unsigned int sl = *(unsigned int *)((char *)ssid + 0x14);
+    char hex[80];
+    unsigned int i;
+    static const char hc[] = "0123456789abcdef";
+    rt_kprintf("[eh] upd_psk ssid=%p pass=%p salt=%p saltlen=%u\r\n",
+               ssid, sp, ss, sl);
+    if (EH_RAM_OK((unsigned int)(uintptr_t)sp)) {
+        rt_kprintf("[eh] pass='%s'\r\n", sp);
+    }
+    if (EH_RAM_OK((unsigned int)(uintptr_t)ss)) {
+        for (i = 0; i < 16 && i < sl; i++) {
+            hex[i * 2] = hc[(unsigned char)ss[i] >> 4];
+            hex[i * 2 + 1] = hc[(unsigned char)ss[i] & 0xf];
+        }
+        hex[i * 2] = 0;
+        rt_kprintf("[eh] salt16=%s\r\n", hex);
+    }
+    __real_wpa_config_update_psk(ssid);
+    {
+        unsigned char *pk = (unsigned char *)ssid + 70;
+        for (i = 0; i < 32; i++) {
+            hex[i * 2] = hc[pk[i] >> 4];
+            hex[i * 2 + 1] = hc[pk[i] & 0xf];
+        }
+        hex[64] = 0;
+        rt_kprintf("[eh] psk32=%s\r\n", hex);
+    }
+}
+
 /* l2_packet_send：wpa SM 的出帧封装（在 drv_send_eapol 之下） */
 extern int __real_l2_packet_send(void *l2, const unsigned char *dst,
                                 unsigned int proto, const unsigned char *buf,
