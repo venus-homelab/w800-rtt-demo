@@ -211,23 +211,14 @@ static int wm_w800_drv_hash_init(wm_device_t *device)
 
 static int wm_w800_drv_hash_deinit(wm_device_t *device)
 {
-    wm_dt_hash_dev_t *dev = (wm_dt_hash_dev_t *)device;
-
-    if (dev->state == WM_DEV_ST_UNINIT || dev->drv == NULL) {
-        WM_DRV_LOG_WARN();
-        return WM_ERR_NO_INITED;
-    }
-
-    wm_drv_clock_disable(dev->drv->clock_dev, WM_RCC_GPSEC_GATE_EN);
-
-    /* v141b：drv_dev 是静态单例（v75）——绝不能 free！
-     * 【v141 实锤 X 风暴根因】：reason 15 断开后 SDK 调 hash_deinit →
-     * free(静态 .bss 指针) → 堆管理器把 .bss 地址挂进空闲链 →
-     * 堆链损坏 → 重连路径 EPC=0 X 风暴（sp=0x20fbfea0 非法栈实证）。
-     * 静态内存不属于堆，只需重置状态。 */
-    dev->drv = NULL;
-    dev->state = WM_DEV_ST_UNINIT;
-
+    /* v141e：完全空操作。理由：
+     * 1. v141b 已修 free(静态指针)，但 X 风暴仍现 → deinit 链的其他
+     *    副作用（clock_disable、状态重置）也不可信；
+     * 2. hash 驱动全局单例，生命周期=系统生命周期，deinit 本无意义；
+     * 3. SDK 在 reason 15 断开链路里调它——空操作最安全。
+     * 状态保持 INITED，后续 init 返回 ALREADY_INITED 也无害。 */
+    (void)device;
+    WM_DRV_LOG_WARN();
     return WM_ERR_SUCCESS;
 }
 

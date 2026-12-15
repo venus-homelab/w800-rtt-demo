@@ -180,10 +180,9 @@ static int wm_w800_drv_cryp_deinit(wm_device_t *device)
         return WM_ERR_NO_INITED;
     }
 
-    /* v141b：静态单例（cfix_drv）不 free——同 hash 侧 X 风暴根因 */
-    dev->drv = NULL;
-    dev->state = WM_DEV_ST_UNINIT;
-
+    /* v141e：同 hash 侧——完全空操作 */
+    (void)dev;
+    WM_DRV_LOG_WARN();
     return WM_ERR_SUCCESS;
 }
 
