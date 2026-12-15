@@ -210,9 +210,17 @@ static void conn_thread_entry(void *param)
          * 窗后查一次（此时 nm 应已空闲）。
          * v138：窗内顺路采集 wpa ctrl STATUS（SDK 上下文安全，外部探测
          * 会挂死——v137 现场教训）。结果存全局缓冲，th/ver 命令读取。 */
-        /* v141：纯观测窗（wpa STATUS 采集是嫌疑死点——v140 死在窗内，
-         * 全部移除，裸跑 30s 看能否活到堆快照） */
+        /* v141c：观测窗内【每秒查 state，一旦 DISCONNECTED(3) 立即 stop】——
+         * reason 15 → state=3 → nm 的 disconnect_handle 会走 deinit 链
+         * （free 毒源已清但 X 仍现）→ 立即 stop 阻止重连+减少暴露。 */
         for (i = 0; i < 30; i++) {
+            int st_now = wm_nm_get_wifi_station_state();
+            if (st_now == 3) {
+                extern int wm_nm_stop_wifi_station(void);
+                int dr = wm_nm_stop_wifi_station();
+                rt_kprintf("[conn] DISCONNECTED detected t=%ds, stop ret=%d\n", i, dr);
+                break;
+            }
             rt_thread_mdelay(1000);
         }
         {
