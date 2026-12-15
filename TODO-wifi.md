@@ -122,3 +122,19 @@
 - 另一假设：auth 之后的 assoc request 帧由 wpa 组包（含 RSN IE），
   组包或发送路径（tls_wl_if_send_eapol 类似物）在我们环境失败——
   需要在 macsw 驱动层挂发送计数（预编译库，只能靠寄存器/内存探测）。
+
+### 2026-12-16 WPA2 排查记录（中断层排除）
+- ISPR/IABR 快照（g_tick_ispr@200034bc）：ISPR=0x08200000（bit21 BT、
+  bit27 CRYPTION 挂起），IABR 只有 bit25(tick 服务中，正常)
+- GPSEC 是【轮询模式】（mask 完成中断）→ CRYPTION 挂起位=初始化残留，
+  无害。中断层排除。
+- gpsec mutex=NULL（无锁放行路径）→ 排除。
+- os_get_random 恒返回 -3（RNG 初始化失败）——但开放网络也用且成功，
+  非 WPA2 特有，排除主因（可能被 wpa 容忍）。
+- **下一步核心**：WPA2 关联失败的观测点只能在 wpa_supplicant 内部
+  （wpa_sm_get_state 存在但无全局 sm 指针可寻址）。候选：
+  1. 官方 FreeRTOS 例程烧录对比（会覆盖 RTT，需双分区方案）
+  2. 检查 wpa_supplicant 配置结构（nm 传入的 sta_config pmf/sae 等）
+  3. review sys_arch_rtt 的 sem_wait/protect 在 wpa 高频路径的时序
+- 环境注意：设备多次软死（无输出），每次需手动复位。
+  疑与 dbg 观测打印量有关，观测需节制。
