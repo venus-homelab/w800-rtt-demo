@@ -138,3 +138,17 @@
   3. review sys_arch_rtt 的 sem_wait/protect 在 wpa 高频路径的时序
 - 环境注意：设备多次软死（无输出），每次需手动复位。
   疑与 dbg 观测打印量有关，观测需节制。
+
+### 2026-12-16 下午：新重大线索——连接重试循环导致设备必然死亡
+- 现象（多次复现）：WPA2 重试循环（reason 15 每 8s 一次）跑数分钟后
+  设备整体静默（串口无输出、无 wdt 复位横幅），需手动复位。
+- 含义：重试循环存在【累积性资源问题】——每次重试涉及
+  sem_create/sem_free、msg alloc/free、wm_heap 分配。
+  嫌疑：
+  1. wm_heap 碎片化/泄漏累积 → malloc 挂死（tcpip 曾挂在
+     wm_heap_caps_alloc_tracing）
+  2. memp 池耗尽（lwip MEMP_NETIFAPI_MSG 等固定池）
+  3. 我们的垫片在重试路径泄漏（sem 墓地积压、事件池轮转）
+- 下轮实验： fresh boot → 单次连接失败后【立即停止重试】（不发重连）
+  → dump wm_heap 状态对比。逐步加重试次数，找出泄漏点。
+- 这个问题优先级【高于】WPA2 关联本身——重试必死使任何观测都受限。
