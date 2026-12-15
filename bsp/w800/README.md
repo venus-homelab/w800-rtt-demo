@@ -424,3 +424,40 @@ wpa scan2/eloop 回调表）。
   `startup_gcc.S` 中对应项指向 `rt_hw_irq_dispatch` 并删掉轮询线程。
 - 温度/ADC 在 phase2 的 SDK 胶水层里，demo 未接入。
 - `phase2/smoke_entry.c` 属于 WiFi 联调期取证代码，编译进固件前需先清理。
+## v132~v134：IP 层全通 + MQTT 首测（2026-12-15）
+
+### 里程碑
+- **DHCP/IP 全通**：开放网络实测 IP=192.168.210.51 mask=255.255.255.0
+  gw=192.168.210.29（`dbg status` + `wifi info` 读数，官方 get_ip API）。
+- tag：v0.1.32。
+
+### 根因（IP 层不通的完整闭环）
+ext_callback 链表自环：nm_core_init 与 smoke 13.5b 各调一次
+wm_net_stack_init → netif_add_ext_callback 二次注册 → 链表 next 自环 →
+连接时 netif_invoke_ext_callback 遍历死循环 → tcpip 挂死 → addif 的
+API_CALL 永不 signal → nm 卡 CONNECTING。
+修复：13.5b 永久 SKIP（v131）。
+
+### 连带修复（本轮全部落库）
+- v125：__assert_fail 死循环 → 挂起当前线程（tcpip 死于 memp 断言时
+  不再拖死全局）
+- v124：tcpip 线程降 p25（饿死实验，保留——实测健康）
+- v126/v127：mbox 观测点（dbg 位控，打印改 bt_* 裸通道）
+- v128：sys_arch_protect 改关中断（官方全局 sem 锁有死锁风险）
+- v129：断言钩子精简单行（栈 dump 在风暴中连锁放大 140KB/12s）
+
+### MQTT 首测（v133c/v134）
+- `wifi mqtt`：init ✓ → connect ret=-5001（通用失败）
+- `tcp 192.168.xx.x 1883`：**CONNECTED** —— 跨网段路由通（手机热点
+  210.x → 家里 31.x 可达，手机热点未开隔离）
+- 网络 OK 但 MQTT 失败 → 下一步查 wm_mqtt 库内部（可能 DNS？uri 是 IP
+  直连不存在；可能 TLS/端口/库初始化）。
+- **注意**：mqtt probe 过程中设备曾静默（需手动复位）——mqtt 链路
+  有待查的死点，复测时留意。
+
+### 复现命令
+- `wifi SSIDA `（开放网络；当前手机热点模式）
+- `wifi SSIDA XXXXXXXX`（WPA2；需手机切热点加密模式）
+- `wifi mqtt`（broker=192.168.xx.x:1883，本机 mosquitto）
+- `tcp <ip> <port>`（TCP 连通性探测）
+- `dbg status|on|off|log|sys`（调试打印动态开关）
