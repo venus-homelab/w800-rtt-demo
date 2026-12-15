@@ -45,13 +45,46 @@ extern int __real_wpa_sm_rx_eapol(void *sm, const unsigned char *src_addr,
 int __wrap_wpa_sm_rx_eapol(void *sm, const unsigned char *src_addr,
                           const unsigned char *buf, unsigned int len)
 {
-    int r;
-    rt_kprintf("[eh] sm_rx_eapol sm=%p len=%u type=%02x replay=%02x%02x%02x%02x\r\n",
-               sm, (unsigned)len, (len > 5) ? buf[5] : 0,
-               (len > 13) ? buf[9] : 0, (len > 14) ? buf[10] : 0,
-               (len > 15) ? buf[11] : 0, (len > 16) ? buf[12] : 0);
+    int r, i;
+    char hex[49];
+    for (i = 0; i < 16 && (unsigned)i < len; i++) {
+        static const char hc[] = "0123456789abcdef";
+        hex[i * 3] = hc[buf[i] >> 4];
+        hex[i * 3 + 1] = hc[buf[i] & 0xf];
+        hex[i * 3 + 2] = ' ';
+    }
+    hex[(i ? i : 1) * 3 - 1] = 0;
+    rt_kprintf("[eh] sm_rx_eapol sm=%p len=%u: %s\r\n", sm, (unsigned)len, hex);
     r = __real_wpa_sm_rx_eapol(sm, src_addr, buf, len);
     rt_kprintf("[eh] sm_rx_eapol ret=%d\r\n", r);
+    return r;
+}
+
+/* ============ 6. v147c：EAPOL TX 链 ============
+ * 实测：wpas_rx_eapol 层被旁路（驱动 l2_packet 直接回调 SM），msg2 走
+ * l2_packet_send → wm_wifi_drv_send_eapol → tls_wl_if_send_eapol。
+ * v147b：sm_rx_eapol ret=1（SM 处理成功）但 sm_send 未触发 = msg2 没发出
+ * 或走了这条 l2 路。钩住 TX 两点看 msg2 是否真发出。 */
+extern void __real_wm_wifi_drv_send_eapol(const unsigned char *buf, unsigned int len);
+void __wrap_wm_wifi_drv_send_eapol(const unsigned char *buf, unsigned int len)
+{
+    rt_kprintf("[eh] drv_send_eapol len=%u type=%02x
+\n",
+               (unsigned)len, (len > 5) ? buf[5] : 0);
+    __real_wm_wifi_drv_send_eapol(buf, len);
+}
+
+extern int __real_tls_wl_if_send_eapol(void *ctx, const unsigned char *buf,
+                                      unsigned int len);
+int __wrap_tls_wl_if_send_eapol(void *ctx, const unsigned char *buf,
+                               unsigned int len)
+{
+    int r;
+    rt_kprintf("[eh] if_send_eapol ctx=%p len=%u
+\n", ctx, (unsigned)len);
+    r = __real_tls_wl_if_send_eapol(ctx, buf, len);
+    rt_kprintf("[eh] if_send_eapol ret=%d
+\n", r);
     return r;
 }
 
@@ -125,5 +158,20 @@ int __wrap_wpa_eapol_key_send(void *sm, void *ptk, int ver,
                sm, ver, (msg_len > 5) ? msg[5] : 0, (unsigned)msg_len);
     r = __real_wpa_eapol_key_send(sm, ptk, ver, dest, proto, msg, msg_len, key_mic);
     rt_kprintf("[eh] sm_send ret=%d\r\n", r);
+    return r;
+}
+
+/* l2_packet_send：wpa SM 的出帧封装（在 drv_send_eapol 之下） */
+extern int __real_l2_packet_send(void *l2, const unsigned char *dst,
+                                unsigned int proto, const unsigned char *buf,
+                                unsigned int len);
+int __wrap_l2_packet_send(void *l2, const unsigned char *dst, unsigned int proto,
+                         const unsigned char *buf, unsigned int len)
+{
+    int r;
+    rt_kprintf("[eh] l2_send l2=%p proto=%04x len=%u type=%02x\r\n",
+               l2, proto, (unsigned)len, (len > 5) ? buf[5] : 0);
+    r = __real_l2_packet_send(l2, dst, proto, buf, len);
+    rt_kprintf("[eh] l2_send ret=%d\r\n", r);
     return r;
 }
