@@ -30,11 +30,40 @@
 #include <rtthread.h>
 #include "wm_log.h"
 
-/* v151：SHA1 并发/重入抓现行。v150 改成每调用独立 ctx 后，若 PBKDF2 结果仍
- * 每次不同，就说明还有别的路径（硬件 HAL？MD5 路径？别的静态缓冲？）在
- * 干扰。g_sha1_active 记录"当前进行中的 ctx"：start 发现上一个没走完的
- * final 就被新的 start 顶掉 = 重入/并发现场，立刻打线程+调用方。 */
-static volatile void *g_sha1_active;
+/* v152：SHA1 状态池。两个历史方案都栽过：
+ *   【G-36 静态单上下文】多个线程/多次哈希交错调用互相冲掉 → PBKDF2 每次
+ *     算出不同 PMK（v149 实锤 f2651848/7960702f/e8f57788…输入恒定输出随机）；
+ *   【G-150 状态搬进调用方 ctx】ctx 本身是 libwpas sha1_vector 的【栈上局部】，
+ *     G-33/G-35 早已实锤该栈帧在长计算途中被中断/调度现场写坏 → 照样随机。
+ * 正解：状态放 .bss 池（既不被栈scribble踩，也不共享），按调用方 ctx 指针
+ * 归属——start/update/final 三次调用用同一指针找回自己的槽。 */
+struct eh_slot_tag {
+    void *ctx;                       /* 归属的调用方 ctx（sha1_vector 栈帧） */
+    int   in_use;
+    uint32_t state[5];
+    uint32_t lengthHi, lengthLo, curlen;
+    uint8_t  buf[64];
+};
+#define EH_SLOTS 4
+static struct eh_slot_tag eh_pool[EH_SLOTS];
+
+static void *eh_slot_get(void *ctx, int create)
+{
+    int i;
+    for (i = 0; i < EH_SLOTS; i++) {
+        if (eh_pool[i].in_use && eh_pool[i].ctx == ctx)
+            return &eh_pool[i];
+    }
+    if (!create) return (void *)0;
+    for (i = 0; i < EH_SLOTS; i++) {
+        if (!eh_pool[i].in_use) {
+            eh_pool[i].in_use = 1;
+            eh_pool[i].ctx = ctx;
+            return &eh_pool[i];
+        }
+    }
+    return (void *)0;   /* 池满：并发哈希超过 4 路（不应发生） */
+}
 static const char *eh_thread_name(void)
 {
     rt_thread_t t = rt_thread_self();
@@ -598,15 +627,22 @@ int wm_drv_sha1_start(wm_device_t *dev, wm_drv_hash_cfg_t *ctx)
     h->state[2] = 0x98BADCFEUL; h->state[3] = 0x10325476UL;
     h->state[4] = 0xC3D2E1F0UL;
     h->lengthHi = h->lengthLo = h->curlen = 0;
+    /* v152：状态归槽（同一 ctx 重入 start = 新一轮哈希，就地重置） */
     {
-        void *prev = (void *)g_sha1_active;
-        if (prev != (void *)0 && prev != (void *)ctx) {
-            rt_kprintf("[sha1!] NESTED prev=%p cur=%p caller=%p thread=%s\r\n",
-                       prev, (void *)ctx, __builtin_return_address(0),
-                       eh_thread_name());
+        struct eh_slot_tag *sl;
+        union { struct eh_slot_tag *s; void *v; } u;
+        u.v = eh_slot_get((void *)ctx, 1);
+        sl = u.s;
+        if (!sl) {
+            rt_kprintf("[sha1!] POOLFULL ctx=%p thread=%s\r\n",
+                       (void *)ctx, eh_thread_name());
+            return WM_ERR_FAILED;
         }
+        sl->state[0] = 0x67452301UL; sl->state[1] = 0xEFCDAB89UL;
+        sl->state[2] = 0x98BADCFEUL; sl->state[3] = 0x10325476UL;
+        sl->state[4] = 0xC3D2E1F0UL;
+        sl->lengthHi = sl->lengthLo = sl->curlen = 0;
     }
-    g_sha1_active = (void *)ctx;
     return WM_ERR_SUCCESS;
 }
 
@@ -620,23 +656,29 @@ int wm_drv_sha1_update(wm_device_t *dev, wm_drv_hash_cfg_t *ctx, const unsigned 
             return WM_ERR_INVALID_PARAM;
     }
     h = (wm_hal_hash_cfg_t *)ctx;
-    while (len > 0) {
-        uint32_t n = len < (64u - h->curlen) ? len : (64u - h->curlen);
-        memcpy(h->buf + h->curlen, in, n);
-        h->curlen += n;
-        in += n;
-        len -= n;
-        if (h->curlen == 64u) {
-            /* G-45(修): 每压缩一个 64B 块 = 512 比特——官方
-             * wm_w800_drv_hash_update 的 length+=512 语义。G-36 版漏了这步
-             * → ≥64B 消息(HMAC 内/外层=64+64B, PBKDF2 全部)的 padding 长度
-             * 字段错 → digest 全错 → PMK 错 → AP 4-way MIC 校验败 →
-             * deauth reason=2(G-36 起就一直卡在 AP 层的真因!)。 */
-            uint32_t t = (h->lengthLo + 512u) & 0xFFFFFFFFUL;
-            if (t < h->lengthLo) h->lengthHi++;
-            h->lengthLo = t;
-            sw_sha1_compress(h->state, h->buf);
-            h->curlen = 0;
+    {
+        struct eh_slot_tag *sl;
+        union { struct eh_slot_tag *s; void *v; } u;
+        u.v = eh_slot_get((void *)ctx, 0);
+        sl = u.s;
+        if (!sl) return WM_ERR_FAILED;
+        while (len > 0) {
+            uint32_t n = len < (64u - sl->curlen) ? len : (64u - sl->curlen);
+            memcpy(sl->buf + sl->curlen, in, n);
+            sl->curlen += n;
+            in += n;
+            len -= n;
+            if (sl->curlen == 64u) {
+                /* G-45(修): 每压缩一个 64B 块 = 512 比特——官方
+                 * wm_w800_drv_hash_update 的 length+=512 语义。G-36 版漏了
+                 * 这步 → padding 长度字段错 → digest 全错 → PMK 错 →
+                 * AP 4-way MIC 校验败 → reason 15。 */
+                uint32_t t = (sl->lengthLo + 512u) & 0xFFFFFFFFUL;
+                if (t < sl->lengthLo) sl->lengthHi++;
+                sl->lengthLo = t;
+                sw_sha1_compress(sl->state, sl->buf);
+                sl->curlen = 0;
+            }
         }
     }
     return WM_ERR_SUCCESS;
@@ -654,36 +696,43 @@ int wm_drv_sha1_final(wm_device_t *dev, wm_drv_hash_cfg_t *ctx, unsigned char *o
             return WM_ERR_INVALID_PARAM;
     }
     h = (wm_hal_hash_cfg_t *)ctx;
-    /*  bit length 累加（对齐官方 final：curlen<<3） */
-    n = (h->lengthLo + (h->curlen << 3)) & 0xFFFFFFFFUL;
-    if (n < h->lengthLo) h->lengthHi++;
-    h->lengthHi += (h->curlen >> 29);
-    h->lengthLo = n;
-    /* append 0x80 + zero pad */
-    h->buf[h->curlen++] = 0x80;
-    if (h->curlen > 56) {
-        while (h->curlen < 64) h->buf[h->curlen++] = 0;
-        sw_sha1_compress(h->state, h->buf);
-        h->curlen = 0;
+    {
+        struct eh_slot_tag *sl;
+        union { struct eh_slot_tag *s; void *v; } u;
+        u.v = eh_slot_get((void *)ctx, 0);
+        sl = u.s;
+        if (!sl) return WM_ERR_FAILED;
+        /*  bit length 累加（对齐官方 final：curlen<<3） */
+        n = (sl->lengthLo + (sl->curlen << 3)) & 0xFFFFFFFFUL;
+        if (n < sl->lengthLo) sl->lengthHi++;
+        sl->lengthHi += (sl->curlen >> 29);
+        sl->lengthLo = n;
+        /* append 0x80 + zero pad */
+        sl->buf[sl->curlen++] = 0x80;
+        if (sl->curlen > 56) {
+            while (sl->curlen < 64) sl->buf[sl->curlen++] = 0;
+            sw_sha1_compress(sl->state, sl->buf);
+            sl->curlen = 0;
+        }
+        while (sl->curlen < 56) sl->buf[sl->curlen++] = 0;
+        /* length big-endian at buf+56（SHA1 语义，对齐官方 STORE32H 分支） */
+        sl->buf[56] = (uint8_t)(sl->lengthHi >> 24);
+        sl->buf[57] = (uint8_t)(sl->lengthHi >> 16);
+        sl->buf[58] = (uint8_t)(sl->lengthHi >> 8);
+        sl->buf[59] = (uint8_t)(sl->lengthHi);
+        sl->buf[60] = (uint8_t)(sl->lengthLo >> 24);
+        sl->buf[61] = (uint8_t)(sl->lengthLo >> 16);
+        sl->buf[62] = (uint8_t)(sl->lengthLo >> 8);
+        sl->buf[63] = (uint8_t)(sl->lengthLo);
+        sw_sha1_compress(sl->state, sl->buf);
+        /* big-endian 输出 20 字节 */
+        for (i = 0; i < 5; i++) {
+            out[i * 4]     = (uint8_t)(sl->state[i] >> 24);
+            out[i * 4 + 1] = (uint8_t)(sl->state[i] >> 16);
+            out[i * 4 + 2] = (uint8_t)(sl->state[i] >> 8);
+            out[i * 4 + 3] = (uint8_t)(sl->state[i]);
+        }
+        sl->in_use = 0; sl->ctx = (void *)0;   /* v152：释放槽位 */
+        return WM_ERR_SUCCESS;
     }
-    while (h->curlen < 56) h->buf[h->curlen++] = 0;
-    /* length big-endian at buf+56（SHA1 语义，对齐官方 STORE32H 分支） */
-    h->buf[56] = (uint8_t)(h->lengthHi >> 24);
-    h->buf[57] = (uint8_t)(h->lengthHi >> 16);
-    h->buf[58] = (uint8_t)(h->lengthHi >> 8);
-    h->buf[59] = (uint8_t)(h->lengthHi);
-    h->buf[60] = (uint8_t)(h->lengthLo >> 24);
-    h->buf[61] = (uint8_t)(h->lengthLo >> 16);
-    h->buf[62] = (uint8_t)(h->lengthLo >> 8);
-    h->buf[63] = (uint8_t)(h->lengthLo);
-    sw_sha1_compress(h->state, h->buf);
-    /* big-endian 输出 20 字节 */
-    for (i = 0; i < 5; i++) {
-        out[i * 4]     = (uint8_t)(h->state[i] >> 24);
-        out[i * 4 + 1] = (uint8_t)(h->state[i] >> 16);
-        out[i * 4 + 2] = (uint8_t)(h->state[i] >> 8);
-        out[i * 4 + 3] = (uint8_t)(h->state[i]);
-    }
-    g_sha1_active = (void *)0;   /* v151：本次哈希完成 */
-    return WM_ERR_SUCCESS;
 }
