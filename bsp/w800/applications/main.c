@@ -360,6 +360,46 @@ static void ota_cmd_exec(const char *line)
         ota_cmd_sha1test();
     } else if (line_is(line, "hmactest")) {
         ota_cmd_hmactest();
+    } else if (line_is(line, "pmktest")) {
+        /* v156：PBKDF2 A/B——固件 blob 版 vs 用已验证的 hmac_sha1_vector
+         * 手搓版。若 blob 版错/手搓版对 → blob 的 pbkdf2_sha1 有 bug，
+         * 可用符号覆盖换成我们的实现（与 hash ops 同款打法）。 */
+        {
+            unsigned char out[32];
+            unsigned char mine[32];
+            unsigned char tmp[20], tmp2[20];
+            unsigned char cnt[4] = {0, 0, 0, 1};
+            int i, j, k, r;
+            static const char *h = "0123456789abcdef";
+            const unsigned char *addr[2];
+            unsigned int len[2];
+
+            r = pbkdf2_sha1("XXXXXXXX", (const unsigned char *)"SSIDA", 5, 4096, out, 32);
+            bt_str("[pmk] blob ret="); bt_num((unsigned)r); bt_str(" ");
+            for (i = 0; i < 32; i++) { bt_putc(h[out[i] >> 4]); bt_putc(h[out[i] & 0xF]); }
+            bt_str("\r\n");
+
+            /* 手搓 PBKDF2（单块 32B，c=4096，U1=HMAC(P,S||int32BE(1))） */
+            addr[0] = (const unsigned char *)"SSIDA"; len[0] = 5;
+            addr[1] = cnt;                     len[1] = 4;
+            if (hmac_sha1_vector((const unsigned char *)"XXXXXXXX", 8, 2, addr, len, tmp)) {
+                bt_str("[pmk] mine FAIL U1\r\n");
+            } else {
+                os_memcpy(mine, tmp, 20);
+                for (k = 1; k < 4096; k++) {
+                    const unsigned char *a1 = tmp; unsigned int l1 = 20;
+                    if (hmac_sha1_vector((const unsigned char *)"XXXXXXXX", 8, 1, &a1, &l1, tmp2)) {
+                        bt_str("[pmk] mine FAIL iter\r\n"); break;
+                    }
+                    os_memcpy(tmp, tmp2, 20);
+                    for (j = 0; j < 20; j++) mine[j] ^= tmp2[j];
+                }
+                bt_str("[pmk] mine ");
+                for (i = 0; i < 32; i++) { bt_putc(h[mine[i] >> 4]); bt_putc(h[mine[i] & 0xF]); }
+                bt_str("\r\n");
+            }
+            bt_str("[pmk] want 4f935cb84d963c742158a925786797056e74954fd7f2d0ac57e43005cb9083f6\r\n");
+        }
     } else if (line_is(line, "tmr")) {
         /* v53：软定时器子系统活性测试。timer 线程实测冻结（stat=7 sp 不变），
          * 需要区分"线程被丢出就绪表"vs"根本没有定时器登记"。本命令建一个
@@ -647,6 +687,9 @@ static void ota_cmd_sha1test(void)
 extern int hmac_sha1(const unsigned char *key, unsigned int key_len,
                      const unsigned char *data, unsigned int data_len,
                      unsigned char *mac);
+extern int pbkdf2_sha1(const char *passphrase, const unsigned char *ssid,
+                       unsigned int ssid_len, int iterations,
+                       unsigned char *buf, unsigned int buflen);
 extern int hmac_sha1_vector(const unsigned char *key, unsigned int key_len,
                             unsigned int num_elem, const unsigned char **addr,
                             const unsigned int *len, unsigned char *mac);
