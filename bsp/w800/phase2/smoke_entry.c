@@ -239,13 +239,11 @@ static void conn_thread_entry(void *param)
         }
         smk_led_blink(3);
     }
-    if (1)
+    if (0)
     {
-        /* v66 判决实验：nm_start 之后紧接着直连 wifi 层（set_config +
-         * connect），绕开 nm 的 ctrl/消息链做关联。nm 路径 reason 1 无限
-         * 重试；若本路径能触发 AP 关联（SDK 日志出现 auth/assoc 成功、
-         * 或 reason 变化），则病灶在 nm 消息链；若同样失败，则在下层
-         * wifi/RF（ft 区没了之后的默认发射参数）。 */
+        /* v66/v141f：E 计划直连实验【关闭】——v141 实测 X 风暴毒源：
+         * stop_wifi_station 之后还发 wm_wifi_connect，状态机错乱 →
+         * E25 connect ret=0 → reason 15 → X 风暴（EPC=0）。 */
         /* E 计划：绕开 nm ctrl 路径直连 wifi 层
          * 2026-12-13 修正：以前传 {char*,char*} 指针对充 wm_wifi_config_t
          *（SDK 是 union+定长数组），set_config 必然 -20003；现引 wm_wifi.h
