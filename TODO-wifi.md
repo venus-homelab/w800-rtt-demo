@@ -59,3 +59,31 @@
    broker 位置由用户定（本机 mosquitto 在 192.168.31.x，跨网段不通）。
 2. blob PMK 管道的正统修复（可选，当前 wrap 方案已稳）。
 3. X 风暴残余毒源（历史问题，连接现已稳定，暂不影响使用）。
+
+---
+
+## WDT 复位隐患记录（2026-12-15，暂缓深究）
+
+### 现象与已知事实
+- 连接成功后 ~30s 常发 WDT 复位（boot reason=66），表现为：连上→拿到
+  IP→约 30s 后设备重启→nm 报 reason 3（AUTH_LEAVE）。
+- 时序与 `wdt_setup_30s`（30s）+ conn 窗口 30s 高度吻合。
+- WDT 喂狗条件（wm_osal_rtt.c `wdt_tick_feed`）：`g_hb_ota || g_ota_busy`
+  才喂；busy 超 120s 强清（防 hung 态永续）。
+- 当前连接流程：conn 窗口置 `g_ota_busy=1`（G-18 语义：busy 期 tick 恒喂），
+  ota 线程主循环继续置 `g_hb_ota=1`。两条喂狗路理论上都活着，但仍复位。
+
+### 待查方向（下次动手按序查）
+1. **ota 线程是否被阻塞 >30s**：连接后 `wifi info`/`mqtt` 等 shell 命令都走
+   ota 线程；若某条 SDK 调用同步阻塞（sem/mq receive），心跳断流→WDT 咬。
+   验证：ota 循环里加"距上次喂狗间隔"打印；或把 heartbeat 改到 tidle 钩子。
+2. **conn 窗口 30s 与 WDT 30s 重叠**：窗口关闭时 busy 清零，若此刻 ota 线程
+   恰好阻塞在某个 SDK 调用里，`g_hb_ota` 也停止——双保险同时失效。
+   验证：缩短观测窗（如 10s）复测是否还复位。
+3. **g8w 单保路径失效**（G-18 设计：busy 期由 g8w 喂）——g8w 是什么线程/
+   是否真的在跑，需查 wm_osal_rtt.c 的 g8w 定义处。
+4. WDT 复位是否踩栈：复位后 `[SG]` dump 的栈帧与 X 风暴现场对比。
+
+### 临时规避（已生效）
+- 连接流程幂等闸门（v163）已免"重复 wifi 命令必败"的问题，但不解决 WDT。
+- 实测：v161b 正式版（无诊断打印）单轮连接 + DHCP 稳定。
