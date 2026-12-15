@@ -342,6 +342,19 @@ static void ota_cmd_exec(const char *line)
         }
         if (strncmp(p, "mqtt", 4) == 0) {      /* Phase5: MQTT 直连冒烟 */
             extern void mqtt_probe(void);
+            extern char g_broker_uri[];
+            const char *u = p + 4;
+            while (*u == ' ') u++;
+            if (*u) {                          /* v162：mqtt <uri> 先设地址 */
+                unsigned int i = 0;
+                while (u[i] && i < 127) {
+                    g_broker_uri[i] = u[i]; i++;
+                }
+                g_broker_uri[i] = 0;
+                bt_str("\r\n[wifi] broker=");
+                bt_str(g_broker_uri);
+                bt_str("\r\n");
+            }
             bt_str("\r\n[wifi] mqtt_probe\r\n");
             mqtt_probe();
             return;

@@ -1111,6 +1111,10 @@ extern int   wm_mqtt_client_subscribe(void *handle, const char *topic, unsigned 
 extern void *wm_drv_adc_init(char *dev_name);
 extern int   wm_drv_thermal_sensor_read_temperature(void *dev, int *temp);
 
+/* v162：串口指定的 broker 地址（`mqtt mqtt://x.x.x.x:1883`）——运行时态，
+ * 不写死任何地址/凭据进仓库。 */
+char g_broker_uri[128];
+
 void mqtt_probe(void)
 {
     /* uri 首字段对齐 wm_mqtt_client_config_t */
@@ -1131,7 +1135,8 @@ void mqtt_probe(void)
     rt_memset(&cfg, 0, sizeof(cfg));
     /* v133c：broker=本机 .6（与官方 wmsdk_config.h 的 CONFIG_BROKER_URL 同源；
      * 本机局域网地址，非敏感） */
-    cfg.uri          = "<mqtt-broker-url>";   /* 运行时按串口命令指定，勿入库 */
+    /* v162：broker URI 运行时由串口命令 `mqtt <uri>` 指定（不入库） */
+    cfg.uri          = g_broker_uri[0] ? g_broker_uri : "<mqtt-broker-url>";
     cfg.client_id    = "w800-rtt-node";
     cfg.keep_alive   = 60;
     cfg.clean_session = 1;
