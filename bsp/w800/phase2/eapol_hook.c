@@ -55,23 +55,7 @@ int __wrap_wpa_sm_rx_eapol(void *sm, const unsigned char *src_addr,
         hex[i * 3 + 2] = ' ';
     }
     hex[(i ? i : 1) * 3 - 1] = 0;
-    rt_kprintf("[eh] sm_rx_eapol t=%u sm=%p len=%u src=%02x%02x%02x%02x%02x%02x: %s\r\n",
-               (unsigned)rt_tick_get(), sm, (unsigned)len,
-               src_addr ? src_addr[0] : 0, src_addr ? src_addr[1] : 0,
-               src_addr ? src_addr[2] : 0, src_addr ? src_addr[3] : 0,
-               src_addr ? src_addr[4] : 0, src_addr ? src_addr[5] : 0, hex);
-    /* key data 前 32 字节（PMKID 通常在此：RSN IE 之后） */
-    if (len > 97) {
-        char kh[80];
-        unsigned int i2;
-        static const char hc2[] = "0123456789abcdef";
-        for (i2 = 0; i2 < 32 && 97 + i2 < len; i2++) {
-            kh[i2 * 2] = hc2[buf[97 + i2] >> 4];
-            kh[i2 * 2 + 1] = hc2[buf[97 + i2] & 0xf];
-        }
-        kh[i2 * 2] = 0;
-        rt_kprintf("[eh] keydata %s\r\n", kh);
-    }
+    rt_kprintf("[eh] rx t=%u len=%u\r\n", (unsigned)rt_tick_get(), (unsigned)len);
     r = __real_wpa_sm_rx_eapol(sm, src_addr, buf, len);
     rt_kprintf("[eh] sm_rx_eapol ret=%d\r\n", r);
     return r;
@@ -85,8 +69,6 @@ int __wrap_wpa_sm_rx_eapol(void *sm, const unsigned char *src_addr,
 extern void __real_wm_wifi_drv_send_eapol(const unsigned char *buf, unsigned int len);
 void __wrap_wm_wifi_drv_send_eapol(const unsigned char *buf, unsigned int len)
 {
-    rt_kprintf("[eh] drv_send_eapol len=%u type=%02x\r\n",
-               (unsigned)len, (len > 5) ? buf[5] : 0);
     __real_wm_wifi_drv_send_eapol(buf, len);
 }
 
@@ -96,9 +78,7 @@ int __wrap_tls_wl_if_send_eapol(void *ctx, const unsigned char *buf,
                                unsigned int len)
 {
     int r;
-    rt_kprintf("[eh] if_send_eapol ctx=%p len=%u\r\n", ctx, (unsigned)len);
     r = __real_tls_wl_if_send_eapol(ctx, buf, len);
-    rt_kprintf("[eh] if_send_eapol ret=%d\r\n", r);
     return r;
 }
 
@@ -287,15 +267,7 @@ int __wrap_l2_packet_send(void *l2, const unsigned char *dst, unsigned int proto
                          const unsigned char *buf, unsigned int len)
 {
     int r;
-    rt_kprintf("[eh] l2_send t=%u l2=%p proto=%04x len=%u type=%02x replay=%02x%02x%02x%02x%02x%02x%02x%02x mic=%02x\r\n",
-               (unsigned)rt_tick_get(), l2, proto, (unsigned)len,
-               (len > 5) ? buf[5] : 0,
-               (len > 9) ? buf[9] : 0, (len > 10) ? buf[10] : 0,
-               (len > 11) ? buf[11] : 0, (len > 12) ? buf[12] : 0,
-               (len > 13) ? buf[13] : 0, (len > 14) ? buf[14] : 0,
-               (len > 15) ? buf[15] : 0, (len > 16) ? buf[16] : 0,
-               (len > 93) ? buf[93] : 0);
+    rt_kprintf("[eh] tx t=%u len=%u\r\n", (unsigned)rt_tick_get(), (unsigned)len);
     r = __real_l2_packet_send(l2, dst, proto, buf, len);
-    rt_kprintf("[eh] l2_send ret=%d\r\n", r);
     return r;
 }
