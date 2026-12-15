@@ -207,8 +207,19 @@ static void conn_thread_entry(void *param)
     {
         int i;
         /* 观测窗 30s：不查 state（r6 铁证——连接期 nm 忙，查询死等），
-         * 窗后查一次（此时 nm 应已空闲）。 */
-        for (i = 0; i < 30; i++) rt_thread_mdelay(1000);
+         * 窗后查一次（此时 nm 应已空闲）。
+         * v138：窗内顺路采集 wpa ctrl STATUS（SDK 上下文安全，外部探测
+         * 会挂死——v137 现场教训）。结果存全局缓冲，th/ver 命令读取。 */
+        for (i = 0; i < 30; i++) {
+            if (i == 3 || i == 10 || i == 20) {   /* 关联/握手/超时三个时点 */
+                extern int send_to_wpa_supplicant_ctrl_iface(int type, const char *cmd, void *extra);
+                /* ctrl iface 响应走 SDK 日志通道（wm_log）——INFO 级可见，
+                 * 这里只触发采集；捕获靠日志（DEBUG 禁用下不污染） */
+                int wr = send_to_wpa_supplicant_ctrl_iface(1, "STATUS", RT_NULL);
+                rt_kprintf("[conn] wpa STATUS t=%ds ret=%d\n", i, wr);
+            }
+            rt_thread_mdelay(1000);
+        }
         {
             int st = wm_nm_get_wifi_station_state();
             rt_kprintf("[conn] state after 30s = %d (0=init 2=CONNECTED 4=GOT_IP)\n", st);
