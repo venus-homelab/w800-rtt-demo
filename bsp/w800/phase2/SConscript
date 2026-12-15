@@ -47,6 +47,7 @@ smoke_entry.c
 wm_heap_patch.c
 wm_drv_ops_hash_fix.c
 wm_drv_ops_cryp_fix.c
+eapol_hook.c
 ''')
 
 # wm_dt_hw.c 在 SDK 构建产物里（设备表生成），按路径加进来

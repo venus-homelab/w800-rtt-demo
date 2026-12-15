@@ -39,6 +39,18 @@ env = Environment(tools = ['mingw'],
     LINK = rtconfig.LINK, LINKFLAGS = rtconfig.LFLAGS)
 env.PrependENVPath('PATH', rtconfig.EXEC_PATH)
 
+# v147：EAPOL 4-way 链无侵入观测（--wrap 把对目标符号的引用改指 __wrap_，
+# 我们的 __wrap_ 打日志后转调 __real_——不改执行路径/次数/副作用）。
+# 注：--wrap 加在 LINKFLAGS 上，对本链接内所有引用生效（含 .a 成员）。
+EH_WRAPS = [
+    'wm_wifi_drv_sta_eapol_event_cb_register',
+    'wpa_supplicant_rx_eapol',
+    'wpa_sm_rx_eapol',
+    'wpa_eapol_key_send',
+]
+for _s in EH_WRAPS:
+    env['LINKFLAGS'] += ' -Wl,--wrap=' + _s
+
 # objects 后面接 phase2/SDK 库：whole-archive 的四个 blob 大库 + start-group
 # 里的组件库 + lwip_rtt，顺序复刻当年 neptune build-f-plan.sh 的融合链接
 env['LINKCOM'] = ('$LINK -o $TARGET $LINKFLAGS $__RPATH $SOURCES $_LIBDIRFLAGS '
