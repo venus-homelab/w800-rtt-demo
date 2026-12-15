@@ -329,19 +329,23 @@ sys_thread_t sys_thread_new(const char *name, lwip_thread_fn thread, void *arg,
     return (sys_thread_t)task;
 }
 
-/* ---------- 临界区（官方：全局信号量锁） ---------- */
+/* ---------- 临界区 ----------
+ * v128（重大）：官方 FreeRTOS 版是【全局信号量锁】——但那是配合 FreeRTOS
+ * 的任务删除/优先级语义。在本移植里它构成死锁：
+ *   nm: protect(拿锁) → tcpip_api_call → post → sem_wait（挂起，锁未放）
+ *   tcpip: do_netif_add → protect(等同一把锁) → 永等
+ *   → nm 永等 API_CALL 完成 → IP 层不通（v127 实锤：nm 挂在
+ *     rt_sem_take(槽sem)、tcpip 挂在 rt_sem_take(protect 锁)）。
+ * RTT 的 sys_arch_protect 语义 = 关中断临界区（最短路径、无死锁）：
+ * lwip 用它保护的都是极短的数据结构操作，关中断完全安全且更高效。 */
 sys_prot_t sys_arch_protect(void)
 {
-    if (g_protect_lock == SYS_SEM_NULL) sys_init();
-    rt_sem_take((rt_sem_t)g_protect_lock, RT_WAITING_FOREVER);
-    return 1;
+    return (sys_prot_t)rt_hw_interrupt_disable();
 }
 
 void sys_arch_unprotect(sys_prot_t pval)
 {
-    (void)pval;
-    if (g_protect_lock != SYS_SEM_NULL)
-        rt_sem_release((rt_sem_t)g_protect_lock);
+    rt_hw_interrupt_enable((rt_base_t)pval);
 }
 
 /* ---------- FreeRTOS 裸调用替身 ----------
