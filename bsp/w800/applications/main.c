@@ -286,6 +286,7 @@ static void ota_xmodem_recv(unsigned int total_size)
 
 static void th_dump_one(const char *name, rt_thread_t t);
 static void ota_cmd_sha1test(void);
+static void ota_cmd_hmactest(void);
 
 static void ota_cmd_exec(const char *line)
 {
@@ -357,6 +358,8 @@ static void ota_cmd_exec(const char *line)
         smoke_entry(ssid, pwd);
     } else if (line_is(line, "sha1test")) {
         ota_cmd_sha1test();
+    } else if (line_is(line, "hmactest")) {
+        ota_cmd_hmactest();
     } else if (line_is(line, "tmr")) {
         /* v53：软定时器子系统活性测试。timer 线程实测冻结（stat=7 sp 不变），
          * 需要区分"线程被丢出就绪表"vs"根本没有定时器登记"。本命令建一个
@@ -627,6 +630,65 @@ static void ota_cmd_sha1test(void)
         bt_putc(hexd[out[i] & 0xF]);
     }
     bt_str("\r\n[sha1] expect: a9993e364706816aba3e25717850c26c9cd0d89d\r\n");
+}
+
+/* v148：HMAC-SHA1 自测（WPA2 4-way MIC 的算法本体）。
+ * 背景：v147c 实锤 msg1 收、msg2 发（TX/RX 全通），AP 仍拒 → 嫌疑 MIC。
+ * libwpa_supplicant.a 的 hmac_sha1 / wpa_eapol_key_mic 是全局 T 符号，
+ * 直接从 shell 调，结果与主机 openssl/python 对照。 */
+extern int hmac_sha1(const unsigned char *key, unsigned int key_len,
+                     const unsigned char *data, unsigned int data_len,
+                     unsigned char *mac);
+extern int wpa_eapol_key_mic(const unsigned char *key, unsigned int key_len,
+                            int akmp, int ver, const unsigned char *buf,
+                            unsigned int len, unsigned char *mic);
+
+static void hm_dump(const char *tag, const unsigned char *p, int n)
+{
+    static const char *h = "0123456789abcdef";
+    int i;
+    bt_str(tag);
+    for (i = 0; i < n; i++) {
+        bt_putc(h[p[i] >> 4]);
+        bt_putc(h[p[i] & 0xF]);
+    }
+    bt_str("\r\n");
+}
+
+static void ota_cmd_hmactest(void)
+{
+    unsigned char mac[20];
+    unsigned char key80[80];
+    unsigned char data100[100];
+    int i;
+
+    /* 用例1：RFC 2202 case2（Jefe / "what do ya want for nothing?"） */
+    hmac_sha1((const unsigned char *)"Jefe", 4,
+              (const unsigned char *)"what do ya want for nothing?", 28, mac);
+    hm_dump("[hmac] case2 ", mac, 20);
+
+    /* 用例2：长 key（>64B 走 key 哈希路径）+ 中等 data（G-45 修的长度累加） */
+    for (i = 0; i < 80; i++) key80[i] = (unsigned char)(i + 1);
+    for (i = 0; i < 54; i++) data100[i] = (unsigned char)(0x11 * i + 3);
+    hmac_sha1(key80, 80, data100, 54, mac);
+    hm_dump("[hmac] longkey", mac, 20);
+
+    /* 用例3：32B key（KCK 真实尺寸）+ 100B data（跨多个 64B 块） */
+    for (i = 0; i < 32; i++) key80[i] = (unsigned char)(0xA5 ^ i);
+    for (i = 0; i < 100; i++) data100[i] = (unsigned char)(i * 7 + 1);
+    hmac_sha1(key80, 32, data100, 100, mac);
+    hm_dump("[hmac] kck100 ", mac, 20);
+
+    /* 用例4：wpa_eapol_key_mic 直调（akmp=2 PSK, ver=2 HMAC-SHA1/AES） */
+    {
+        unsigned char f[64];
+        for (i = 0; i < 64; i++) f[i] = 0;
+        f[1] = 3;                       /* type = EAPOL-Key */
+        f[4] = 2;                       /* descriptor = RSN */
+        f[5] = 0x01; f[6] = 0x08;       /* keyinfo: PAIRWISE|MIC */
+        wpa_eapol_key_mic(key80, 32, 2, 2, f, 64, mac);
+        hm_dump("[hmac] eapol_mic", mac, 16);
+    }
 }
 
 
