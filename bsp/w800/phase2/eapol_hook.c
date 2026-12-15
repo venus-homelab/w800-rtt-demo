@@ -160,6 +160,33 @@ int __wrap_wpa_eapol_key_send(void *sm, void *ptk, int ver,
     return r;
 }
 
+/* ============ 7. v148c：PMK 派生链 ============
+ * 【推断】msg2 结构/长度/TX 全对、HMAC-SHA1 逐字节验证正确，但 AP 仍拒 → 嫌疑
+ * PMK 从未注入 SM。pbkdf2_sha1 的唯一调用方是 wpa_supplicant_set_suites，
+ * 而后者只被 wpas_start_assoc_cb / wpa_supplicant_event(ASSOC) 调用——
+ * 我们的 EAPOL 走【驱动直调 SM】旁路，万一 ASSOC 事件没经 eloop 分发，
+ * set_suites 不跑 → PMK 全零 → MIC 必错。这三个钩子一锤定音。 */
+extern int __real_wpa_supplicant_set_suites(void *wpa_s, void *bss, void *ssid, void *ie);
+int __wrap_wpa_supplicant_set_suites(void *wpa_s, void *bss, void *ssid, void *ie)
+{
+    int r;
+    rt_kprintf("[eh] set_suites wpa_s=%p bss=%p ssid=%p\r\n", wpa_s, bss, ssid);
+    r = __real_wpa_supplicant_set_suites(wpa_s, bss, ssid, ie);
+    rt_kprintf("[eh] set_suites ret=%d\r\n", r);
+    return r;
+}
+
+extern void __real_wpa_sm_set_pmk(void *sm, const unsigned char *pmk, unsigned int pmk_len);
+void __wrap_wpa_sm_set_pmk(void *sm, const unsigned char *pmk, unsigned int pmk_len)
+{
+    int i;
+    rt_kprintf("[eh] sm_set_pmk sm=%p len=%u\r\n", sm, (unsigned)pmk_len);
+    for (i = 0; i < 16 && (unsigned)i < pmk_len; i++)
+        rt_kprintf(" %02x", pmk[i]);
+    rt_kprintf("\r\n");
+    __real_wpa_sm_set_pmk(sm, pmk, pmk_len);
+}
+
 /* l2_packet_send：wpa SM 的出帧封装（在 drv_send_eapol 之下） */
 extern int __real_l2_packet_send(void *l2, const unsigned char *dst,
                                 unsigned int proto, const unsigned char *buf,
