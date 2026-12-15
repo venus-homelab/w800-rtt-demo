@@ -970,8 +970,7 @@ void smoke_entry(const char *ssid, const char *pwd)
     if (ssid) {
         int st_now = wm_nm_get_wifi_station_state();
         if (st_now == 2 || st_now == 4) {
-            extern int wm_wifi_get_config(int iftype, void *cfg);
-            wm_wifi_config_t cur;      /* 官方 union：sta.ssid[] 读当前配置 */
+            wm_wifi_config_t cur;   /* 官方 union：sta.ssid[] 读当前配置 */      /* 官方 union：sta.ssid[] 读当前配置 */
             int same = 0;
             rt_memset(&cur, 0, sizeof(cur));
             if (wm_wifi_get_config(WM_WIFI_IF_STA, &cur) == 0) {
