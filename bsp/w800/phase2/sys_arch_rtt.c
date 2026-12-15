@@ -77,6 +77,13 @@ err_t sys_sem_new(sys_sem_t *sem, u8_t count)
 void sys_sem_free(sys_sem_t *sem)
 {
     if (sem && *sem) {
+        /* v121：谁在删 sem（dbg bit3）——API_CALL sem 被删案 */
+        {
+            extern volatile unsigned int g_dbg_mask;
+            if (g_dbg_mask & 0x8)
+                rt_kprintf("[semfree] sem=%p caller=%p\n",
+                           (void *)*sem, __builtin_return_address(0));
+        }
         rt_sem_delete((rt_sem_t)*sem);
         *sem = SYS_SEM_NULL;
     }
@@ -331,10 +338,27 @@ sys_sem_t *sys_lwip_netconn_thread_sem_get(void)
     if (slot < 0) { rt_hw_interrupt_enable(level); return RT_NULL; }
 
     if (g_nconn_sem[slot].tid != self) {
+        /* v121：换线程占槽——先清掉旧 sem（若有），防复用死对象 */
+        if (g_nconn_sem[slot].sem != SYS_SEM_NULL) {
+            rt_sem_delete((rt_sem_t)g_nconn_sem[slot].sem);
+            g_nconn_sem[slot].sem = SYS_SEM_NULL;
+        }
         rt_sem_t s = rt_sem_create("lwcs", 0, RT_IPC_FLAG_PRIO);
         if (s == RT_NULL) { rt_hw_interrupt_enable(level); return RT_NULL; }
         g_nconn_sem[slot].tid = self;
         g_nconn_sem[slot].sem = (sys_sem_t)s;
+    } else {
+        /* v121：同线程复用槽——校验 sem 活性，死了重建（死对象是
+         * "nm 永等 API_CALL"的直接原因：signal 打在死对象上被类型门控吞） */
+        unsigned char ty = 0;
+        if (g_nconn_sem[slot].sem != SYS_SEM_NULL)
+            ty = ((struct rt_object *)g_nconn_sem[slot].sem)->type & 0x7Fu;
+        if (ty != 2 /* Semaphore */) {
+            rt_sem_t s = rt_sem_create("lwcs", 0, RT_IPC_FLAG_PRIO);
+            if (s == RT_NULL) { rt_hw_interrupt_enable(level); return RT_NULL; }
+            rt_kprintf("[semgy] slot sem dead (type=%02x) -> rebuilt %p\n", ty, (void *)s);
+            g_nconn_sem[slot].sem = (sys_sem_t)s;
+        }
     }
     rt_hw_interrupt_enable(level);
     return &g_nconn_sem[slot].sem;
