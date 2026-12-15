@@ -348,13 +348,6 @@ static int wm_w800_drv_hash_final(wm_device_t *device, wm_drv_hash_cfg_t *hash_c
  * 写坏保存寄存器槽），硬件路径拿到野 ctx 必炸。软件路径用自己的每调用静态
  * 上下文，与调用方 ctx 指针无关——PBKDF2/HMAC 的 start→update*→final 全在
  * 单次 sha1_vector 调用内、wpa 单线程，语义正确。 */
-static struct {
-    uint32_t state[5];
-    uint32_t lengthHi, lengthLo;
-    uint32_t curlen;
-    uint8_t  buf[64];
-} sw_sha1;
-
 #define ROL32(x, n) (((x) << (n)) | ((x) >> (32 - (n))))
 
 static void sw_sha1_compress(uint32_t state[5], const uint8_t data[64])
@@ -566,45 +559,64 @@ int wm_drv_md5(const void *in_buf, unsigned int in_len, void *md5_hash)
     return WM_ERR_SUCCESS;
 }
 
+/* G-150：SHA1 改用【调用方自己的 ctx】存储中间状态，废弃单一静态 sw_sha1。
+ * 【G-36 静态上下文 = reason 15 的最终根因】：
+ * v149 实锤 PBKDF2("XXXXXXXX","SSIDA") 在固件里每次算出不同值
+ * （f2651848/7960702f/e8f57788…）——输入恒定输出随机 ⇒ 计算途中上下文被
+ * 别的线程改写。连接期 SM 生成 SNonce（os_random 兜底路径）与 PBKDF2 并发
+ * 调 wm_drv_sha1_*，静态 sw_sha1 被互相冲掉 → PMK 错 → 4-way MIC 错 →
+ * AP 拒 msg2 → 重传到超时 → WM_WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT(15)。
+ * ctx（wm_drv_hash_cfg_t，恰好 100B：lengthHi/Lo + state[5] + curlen +
+ * buf[64] + alg）本来就是官方语义里"调用方分配、承载哈希状态"的结构
+ * （wm_drv_hash.h 明示 "ctx must be allocated externally"），改用它即可重入，
+ * 且与官方驱动的 ctx 语义一致。 */
 int wm_drv_sha1_start(wm_device_t *dev, wm_drv_hash_cfg_t *ctx)
 {
+    wm_hal_hash_cfg_t *h;
     WM_DRV_HASH_ASSERT_PARAM(dev && ctx);
-    /* G-36：软件 SHA1（调用方 ctx 即使是野指针也不影响——用自己的静态上下文） */
-    sw_sha1.state[0] = 0x67452301UL; sw_sha1.state[1] = 0xEFCDAB89UL;
-    sw_sha1.state[2] = 0x98BADCFEUL; sw_sha1.state[3] = 0x10325476UL;
-    sw_sha1.state[4] = 0xC3D2E1F0UL;
-    sw_sha1.lengthHi = sw_sha1.lengthLo = sw_sha1.curlen = 0;
-    /* 调用方 ctx 合法时同步初始化（保持对硬编码假设者的兼容） */
     {
         unsigned int cv = (unsigned int)(uintptr_t)ctx;
-        if (cv >= 0x20000000u && cv < 0x20050000u) {
-            memset(ctx, 0, sizeof(*ctx));
-            ctx->alg = WM_HASH_ALG_SHA1;
-        }
+        if (cv < 0x20000000u || cv >= 0x20080000u)
+            return WM_ERR_INVALID_PARAM;   /* 野指针——拒绝（防踩飞） */
     }
+    /* G-33：防御性初始化调用方 ctx（blob 传未初始化栈），再填 SHA1 初值 */
+    memset(ctx, 0, sizeof(*ctx));
+    h = (wm_hal_hash_cfg_t *)ctx;
+    h->alg = WM_HASH_ALG_SHA1;
+    h->state[0] = 0x67452301UL; h->state[1] = 0xEFCDAB89UL;
+    h->state[2] = 0x98BADCFEUL; h->state[3] = 0x10325476UL;
+    h->state[4] = 0xC3D2E1F0UL;
+    h->lengthHi = h->lengthLo = h->curlen = 0;
     return WM_ERR_SUCCESS;
 }
 
 int wm_drv_sha1_update(wm_device_t *dev, wm_drv_hash_cfg_t *ctx, const unsigned char *in, uint32_t len)
 {
+    wm_hal_hash_cfg_t *h;
     WM_DRV_HASH_ASSERT_PARAM(dev && ctx && in && len > 0);
+    {
+        unsigned int cv = (unsigned int)(uintptr_t)ctx;
+        if (cv < 0x20000000u || cv >= 0x20080000u)
+            return WM_ERR_INVALID_PARAM;
+    }
+    h = (wm_hal_hash_cfg_t *)ctx;
     while (len > 0) {
-        uint32_t n = len < (64u - sw_sha1.curlen) ? len : (64u - sw_sha1.curlen);
-        memcpy(sw_sha1.buf + sw_sha1.curlen, in, n);
-        sw_sha1.curlen += n;
+        uint32_t n = len < (64u - h->curlen) ? len : (64u - h->curlen);
+        memcpy(h->buf + h->curlen, in, n);
+        h->curlen += n;
         in += n;
         len -= n;
-        if (sw_sha1.curlen == 64u) {
+        if (h->curlen == 64u) {
             /* G-45(修): 每压缩一个 64B 块 = 512 比特——官方
              * wm_w800_drv_hash_update 的 length+=512 语义。G-36 版漏了这步
              * → ≥64B 消息(HMAC 内/外层=64+64B, PBKDF2 全部)的 padding 长度
              * 字段错 → digest 全错 → PMK 错 → AP 4-way MIC 校验败 →
              * deauth reason=2(G-36 起就一直卡在 AP 层的真因!)。 */
-            uint32_t t = (sw_sha1.lengthLo + 512u) & 0xFFFFFFFFUL;
-            if (t < sw_sha1.lengthLo) sw_sha1.lengthHi++;
-            sw_sha1.lengthLo = t;
-            sw_sha1_compress(sw_sha1.state, sw_sha1.buf);
-            sw_sha1.curlen = 0;
+            uint32_t t = (h->lengthLo + 512u) & 0xFFFFFFFFUL;
+            if (t < h->lengthLo) h->lengthHi++;
+            h->lengthLo = t;
+            sw_sha1_compress(h->state, h->buf);
+            h->curlen = 0;
         }
     }
     return WM_ERR_SUCCESS;
@@ -614,36 +626,43 @@ int wm_drv_sha1_final(wm_device_t *dev, wm_drv_hash_cfg_t *ctx, unsigned char *o
 {
     uint32_t n;
     int i;
+    wm_hal_hash_cfg_t *h;
     WM_DRV_HASH_ASSERT_PARAM(dev && ctx && out);
-    /*  bit length 累加（对齐官方 final：curlen<<3） */
-    n = (sw_sha1.lengthLo + (sw_sha1.curlen << 3)) & 0xFFFFFFFFUL;
-    if (n < sw_sha1.lengthLo) sw_sha1.lengthHi++;
-    sw_sha1.lengthHi += (sw_sha1.curlen >> 29);
-    sw_sha1.lengthLo = n;
-    /* append 0x80 + zero pad */
-    sw_sha1.buf[sw_sha1.curlen++] = 0x80;
-    if (sw_sha1.curlen > 56) {
-        while (sw_sha1.curlen < 64) sw_sha1.buf[sw_sha1.curlen++] = 0;
-        sw_sha1_compress(sw_sha1.state, sw_sha1.buf);
-        sw_sha1.curlen = 0;
+    {
+        unsigned int cv = (unsigned int)(uintptr_t)ctx;
+        if (cv < 0x20000000u || cv >= 0x20080000u)
+            return WM_ERR_INVALID_PARAM;
     }
-    while (sw_sha1.curlen < 56) sw_sha1.buf[sw_sha1.curlen++] = 0;
+    h = (wm_hal_hash_cfg_t *)ctx;
+    /*  bit length 累加（对齐官方 final：curlen<<3） */
+    n = (h->lengthLo + (h->curlen << 3)) & 0xFFFFFFFFUL;
+    if (n < h->lengthLo) h->lengthHi++;
+    h->lengthHi += (h->curlen >> 29);
+    h->lengthLo = n;
+    /* append 0x80 + zero pad */
+    h->buf[h->curlen++] = 0x80;
+    if (h->curlen > 56) {
+        while (h->curlen < 64) h->buf[h->curlen++] = 0;
+        sw_sha1_compress(h->state, h->buf);
+        h->curlen = 0;
+    }
+    while (h->curlen < 56) h->buf[h->curlen++] = 0;
     /* length big-endian at buf+56（SHA1 语义，对齐官方 STORE32H 分支） */
-    sw_sha1.buf[56] = (uint8_t)(sw_sha1.lengthHi >> 24);
-    sw_sha1.buf[57] = (uint8_t)(sw_sha1.lengthHi >> 16);
-    sw_sha1.buf[58] = (uint8_t)(sw_sha1.lengthHi >> 8);
-    sw_sha1.buf[59] = (uint8_t)(sw_sha1.lengthHi);
-    sw_sha1.buf[60] = (uint8_t)(sw_sha1.lengthLo >> 24);
-    sw_sha1.buf[61] = (uint8_t)(sw_sha1.lengthLo >> 16);
-    sw_sha1.buf[62] = (uint8_t)(sw_sha1.lengthLo >> 8);
-    sw_sha1.buf[63] = (uint8_t)(sw_sha1.lengthLo);
-    sw_sha1_compress(sw_sha1.state, sw_sha1.buf);
+    h->buf[56] = (uint8_t)(h->lengthHi >> 24);
+    h->buf[57] = (uint8_t)(h->lengthHi >> 16);
+    h->buf[58] = (uint8_t)(h->lengthHi >> 8);
+    h->buf[59] = (uint8_t)(h->lengthHi);
+    h->buf[60] = (uint8_t)(h->lengthLo >> 24);
+    h->buf[61] = (uint8_t)(h->lengthLo >> 16);
+    h->buf[62] = (uint8_t)(h->lengthLo >> 8);
+    h->buf[63] = (uint8_t)(h->lengthLo);
+    sw_sha1_compress(h->state, h->buf);
     /* big-endian 输出 20 字节 */
     for (i = 0; i < 5; i++) {
-        out[i * 4]     = (uint8_t)(sw_sha1.state[i] >> 24);
-        out[i * 4 + 1] = (uint8_t)(sw_sha1.state[i] >> 16);
-        out[i * 4 + 2] = (uint8_t)(sw_sha1.state[i] >> 8);
-        out[i * 4 + 3] = (uint8_t)(sw_sha1.state[i]);
+        out[i * 4]     = (uint8_t)(h->state[i] >> 24);
+        out[i * 4 + 1] = (uint8_t)(h->state[i] >> 16);
+        out[i * 4 + 2] = (uint8_t)(h->state[i] >> 8);
+        out[i * 4 + 3] = (uint8_t)(h->state[i]);
     }
     return WM_ERR_SUCCESS;
 }
