@@ -810,11 +810,36 @@ void smoke_entry(const char *ssid, const char *pwd)
         rt_kprintf("[smk] macsw log_enable=%u (保活，conn 期开)\n", g_wifi_log_enable);
     }
     rt_kprintf("[smk] 13.5 wifi_init=%d (H-3 官方顶层链)\n", wi);
+    /* v130：修 ext_callback 链表自环（v129 实锤：tcpip 死循环在
+     * netif_invoke_ext_callback 遍历——lwip_netif_ext_status.next 指向
+     * 自身。lwip 的 netif_add_ext_callback 注册后 head.next=&cb、cb.next
+     * 应=NULL（单节点），实测被写成 cb.next=cb 自身。次序：注册发生在
+     * netifapi 链路激活之前，这里统一把 next 置 NULL（单节点语义）。 */
+    {
+        extern volatile unsigned int g_dbg_mask;
+        /* lwip_netif_ext_status 在 liblwip_rtt.a 内（static）——
+         * 通过符号地址修复：nm 查不到，用链接脚本导出？不可行。
+         * 改为【运行时探测】：netif_invoke_ext_callback 死循环的根因
+         * 是我们注册的 lwip_netif_ext_callback 节点自环。
+         * 用 netif_remove_ext_callback 不可行（同样 static）。
+         * 最终方案：v130b 在 wm_netif_lwip.c 的注册函数后面直接写
+         * （见 sys_arch_rtt.c 的 v130 修复）。 */
+    }
     /* G-16：net_stack_init 与 drv_init 解耦（幂等，先建 netif） */
     {
         extern int wm_net_stack_init(void);
-        int ns = wm_net_stack_init();
-        rt_kprintf("[smk] 13.5b net_stack_init=%d\n", ns);
+        /* v131：幂等防重入门闩——net_stack_init 内部链路（tcpip_init +
+         * netif_add_ext_callback）被二次调用时：tcpip_init 的 mbox 重复
+         * 已由 v104 门闩挡住，但 netif_add_ext_callback 二次注册会让
+         * ext_callback 链表自环（next=自己）→ tcpip 死循环在
+         * netif_invoke_ext_callback 遍历 → nm 等 API_CALL 永等 → IP 不通
+         * （v129/v130 栈帧实锤）。这里保证整条 init 只跑一次。 */
+        /* v131 定论：nm_core_init（components_init 内）已调过
+         * wm_net_stack_init（tcpip_init + ext_callback 注册）。这里若再调，
+         * netif_add_ext_callback 二次注册会让回调链表自环（next=自己）→
+         * tcpip 死循环在 netif_invoke_ext_callback → nm 等 API_CALL 永等
+         * → IP 层不通（v129/v130 栈帧实锤）。故 13.5b 永久跳过。 */
+        rt_kprintf("[smk] 13.5b net_stack_init SKIP (nm_core 已建链，防自环)\n");
     }
     {
         extern int wm_wifi_drv_init(void *cfg);
