@@ -342,6 +342,14 @@ wm_os_status_t wm_os_internal_task_create(wm_os_task_t *task, const char *name,
         uint32_t wp = prio & 0xFFu;
         if (wp > 15u) wp = 15u;
         prio = (RT_THREAD_PRIORITY_MAX - 1) - wp * 2;
+        /* v124（验证实验）：tcpip 线程压到 p25（低于 nm 的 13）——
+         * 实测 tcpip(p9) 在 lwip 定时器循环里【无阻塞死循环】
+         * （tcpip_timeouts_mbox_fetch: sleeptime==0 → check+goto again），
+         * p9 永占 CPU → p13 的 wm_nm 及以下全部饿死（nm 不跑 connect_handle、
+         * DHCP/set_up 全排不上）。压级后 nm 可跑，验证饿死链。 */
+        if (name && name[0]=='t' && name[1]=='c' && name[2]=='p' &&
+            name[3]=='i' && name[4]=='p' && name[5]=='_' && name[6]=='t')
+            prio = 25;
     }
     w->thread  = rt_thread_create(name, entry, param,
                                   (stk_size ? stk_size : 2048),
