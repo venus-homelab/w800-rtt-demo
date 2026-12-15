@@ -1217,6 +1217,22 @@ void netinfo_probe(void)
     }
     netif = wm_netif_get_netif(0);          /* WM_NETIF_TYPE_WIFI_STA=0 */
     rt_kprintf("[net] netif=%p\n", netif);
+    /* v132：官方 wm_net_stack_get_ip 读 IP（netif 从包装 +4 解引用） */
+    {
+        extern int wm_net_stack_get_ip(void *netif, void *ip, void *mask, void *gw);
+        if (netif) {
+            void **wrap = (void **)netif;
+            void *lwnetif = wrap[1];   /* wm_netif_t{type, netif} */
+            unsigned int ip, mask, gw;
+            int r = wm_net_stack_get_ip(lwnetif, &ip, &mask, &gw);
+            rt_kprintf("[net] get_ip ret=%d ip=%08x mask=%08x gw=%08x\n",
+                       r, ip, mask, gw);
+            if (r == 0 && ip) {
+                rt_kprintf("[net] IP=%u.%u.%u.%u\n",
+                           ip & 0xFF, (ip >> 8) & 0xFF, (ip >> 16) & 0xFF, (ip >> 24) & 0xFF);
+            }
+        }
+    }
     /* v105：RX 链路观测（netif 结构前 40 字扫 ethernet_input 指针+计数域）。
      * lwip netif 布局：ip@~0x14 附近、input 函数指针在前 0x30 内。
      * 扫 0x80xxxxxx 形态的指针 = input/output/linkoutput 回调是否挂好。 */
