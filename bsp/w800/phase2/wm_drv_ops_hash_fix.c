@@ -27,8 +27,19 @@
 #include "wm_hal_hash.h"
 
 #define LOG_TAG "drv_hash"
-extern void rt_kprintf(const char *fmt, ...);
+#include <rtthread.h>
 #include "wm_log.h"
+
+/* v151：SHA1 并发/重入抓现行。v150 改成每调用独立 ctx 后，若 PBKDF2 结果仍
+ * 每次不同，就说明还有别的路径（硬件 HAL？MD5 路径？别的静态缓冲？）在
+ * 干扰。g_sha1_active 记录"当前进行中的 ctx"：start 发现上一个没走完的
+ * final 就被新的 start 顶掉 = 重入/并发现场，立刻打线程+调用方。 */
+static volatile void *g_sha1_active;
+static const char *eh_thread_name(void)
+{
+    rt_thread_t t = rt_thread_self();
+    return t ? t->parent.name : "?";
+}
 
 /* G-33 取证打印（直出，不受 log 级别门控） */
 extern int wm_printf_direct(const char *fmt, ...);
@@ -587,6 +598,15 @@ int wm_drv_sha1_start(wm_device_t *dev, wm_drv_hash_cfg_t *ctx)
     h->state[2] = 0x98BADCFEUL; h->state[3] = 0x10325476UL;
     h->state[4] = 0xC3D2E1F0UL;
     h->lengthHi = h->lengthLo = h->curlen = 0;
+    {
+        void *prev = (void *)g_sha1_active;
+        if (prev != (void *)0 && prev != (void *)ctx) {
+            rt_kprintf("[sha1!] NESTED prev=%p cur=%p caller=%p thread=%s\r\n",
+                       prev, (void *)ctx, __builtin_return_address(0),
+                       eh_thread_name());
+        }
+    }
+    g_sha1_active = (void *)ctx;
     return WM_ERR_SUCCESS;
 }
 
@@ -664,5 +684,6 @@ int wm_drv_sha1_final(wm_device_t *dev, wm_drv_hash_cfg_t *ctx, unsigned char *o
         out[i * 4 + 2] = (uint8_t)(h->state[i] >> 8);
         out[i * 4 + 3] = (uint8_t)(h->state[i]);
     }
+    g_sha1_active = (void *)0;   /* v151：本次哈希完成 */
     return WM_ERR_SUCCESS;
 }
