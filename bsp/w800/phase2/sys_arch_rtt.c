@@ -201,12 +201,25 @@ void sys_mbox_free(sys_mbox_t *mbox)
 void sys_mbox_post(sys_mbox_t *mbox, void *msg)
 {
     if (mbox && *mbox && SMK_MBOX_Q_OK(*mbox)) {
-        /* 官方阻塞语义：RTT mq_send 非阻塞，满则让出后重试 */
+        /* 官方阻塞语义：RTT mq_send 非阻塞，满则让出后重试。
+         * v126：post 观测（dbg bit1）——每条 post 打 type/msg，
+         * 验证 API_CALL 消息是否真的进了 tcpip mbox。 */
+        {
+            extern volatile unsigned int g_dbg_mask;
+            if (g_dbg_mask & 0x2)
+                rt_kprintf("[sys] post mbox=%p q=%p msg=%p\n",
+                           (void *)mbox, (void *)*mbox, (void *)msg);
+        }
         while (rt_mq_send((rt_mq_t)*mbox, &msg, sizeof(void *)) != RT_EOK)
             rt_thread_mdelay(1);
         return;
     }
-    SMK_LOG("post BAD mbox=%p", (void *)mbox);
+    {
+        extern volatile unsigned int g_dbg_mask;
+        if (g_dbg_mask & 0x2)
+            rt_kprintf("[sys] post DROPPED mbox=%p val=%p\n",
+                       (void *)mbox, mbox ? (void *)*mbox : RT_NULL);
+    }
 }
 
 err_t sys_mbox_trypost(sys_mbox_t *mbox, void *msg)
