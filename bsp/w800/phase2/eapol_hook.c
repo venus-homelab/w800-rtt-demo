@@ -170,7 +170,8 @@ extern int __real_wpa_supplicant_set_suites(void *wpa_s, void *bss, void *ssid, 
 int __wrap_wpa_supplicant_set_suites(void *wpa_s, void *bss, void *ssid, void *ie)
 {
     int r;
-    rt_kprintf("[eh] set_suites wpa_s=%p bss=%p ssid=%p\r\n", wpa_s, bss, ssid);
+    rt_kprintf("[eh] set_suites wpa_s=%p bss=%p ssid=%p ret=%p\r\n", wpa_s, bss, ssid,
+               __builtin_return_address(0));
     r = __real_wpa_supplicant_set_suites(wpa_s, bss, ssid, ie);
     rt_kprintf("[eh] set_suites ret=%d\r\n", r);
     return r;
@@ -179,11 +180,17 @@ int __wrap_wpa_supplicant_set_suites(void *wpa_s, void *bss, void *ssid, void *i
 extern void __real_wpa_sm_set_pmk(void *sm, const unsigned char *pmk, unsigned int pmk_len);
 void __wrap_wpa_sm_set_pmk(void *sm, const unsigned char *pmk, unsigned int pmk_len)
 {
-    int i;
-    rt_kprintf("[eh] sm_set_pmk sm=%p len=%u\r\n", sm, (unsigned)pmk_len);
-    for (i = 0; i < 16 && (unsigned)i < pmk_len; i++)
-        rt_kprintf(" %02x", pmk[i]);
-    rt_kprintf("\r\n");
+    /* v148d：单行打全 32B + 调用方返回地址（map 可查函数名） */
+    char hex[80];
+    unsigned int i;
+    static const char hc[] = "0123456789abcdef";
+    for (i = 0; i < 32 && (unsigned)i < pmk_len; i++) {
+        hex[i * 2] = hc[pmk[i] >> 4];
+        hex[i * 2 + 1] = hc[pmk[i] & 0xf];
+    }
+    hex[i * 2] = 0;
+    rt_kprintf("[eh] set_pmk sm=%p len=%u ret=%p pmk=%s\r\n", sm,
+               (unsigned)pmk_len, __builtin_return_address(0), hex);
     __real_wpa_sm_set_pmk(sm, pmk, pmk_len);
 }
 
