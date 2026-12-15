@@ -181,11 +181,8 @@ static int wm_w800_drv_cryp_deinit(wm_device_t *device)
         return WM_ERR_NO_INITED;
     }
 
-    /*free driver layer device */
-    free(dev->drv);
+    /* v141b：静态单例（cfix_drv）不 free——同 hash 侧 X 风暴根因 */
     dev->drv = NULL;
-
-    /* change state to WM_DEV_ST_UNINIT */
     dev->state = WM_DEV_ST_UNINIT;
 
     return WM_ERR_SUCCESS;

@@ -221,7 +221,11 @@ static int wm_w800_drv_hash_deinit(wm_device_t *device)
 
     wm_drv_clock_disable(dev->drv->clock_dev, WM_RCC_GPSEC_GATE_EN);
 
-    free(dev->drv);
+    /* v141b：drv_dev 是静态单例（v75）——绝不能 free！
+     * 【v141 实锤 X 风暴根因】：reason 15 断开后 SDK 调 hash_deinit →
+     * free(静态 .bss 指针) → 堆管理器把 .bss 地址挂进空闲链 →
+     * 堆链损坏 → 重连路径 EPC=0 X 风暴（sp=0x20fbfea0 非法栈实证）。
+     * 静态内存不属于堆，只需重置状态。 */
     dev->drv = NULL;
     dev->state = WM_DEV_ST_UNINIT;
 
