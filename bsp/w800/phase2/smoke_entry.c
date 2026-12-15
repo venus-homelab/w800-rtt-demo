@@ -223,11 +223,15 @@ static void conn_thread_entry(void *param)
         {
             int st = wm_nm_get_wifi_station_state();
             rt_kprintf("[conn] state after 30s = %d (0=init 2=CONNECTED 4=GOT_IP)\n", st);
-            /* v139：未 GOT_IP 则主动断开（阻止重连循环的累积性死亡） */
+            /* v140：未 GOT_IP 则断开+堆快照（隔离重试泄漏实验）。
+             * 断开后由外部 shell 重发 wifi 命令控制重试次数。 */
             if (st != 4) {
                 extern int wm_nm_stop_wifi_station(void);
                 int dr = wm_nm_stop_wifi_station();
-                rt_kprintf("[conn] stop_wifi_station ret=%d (stop retry loop)\n", dr);
+                rt_thread_mdelay(500);   /* 等 free 完成 */
+                unsigned int *h = (unsigned int *)0x20009698;   /* wm_heaps */
+                rt_kprintf("[conn] stop ret=%d wm_heap: free=%u allocs=%u frees=%u\n",
+                           dr, h[1], h[3], h[4]);
             }
         }
         smk_led_blink(3);
