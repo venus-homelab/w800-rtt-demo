@@ -153,8 +153,7 @@ static int wm_w800_drv_cryp_init(wm_device_t *device)
 
     /* get cryp clock dev*/
     if ((drv_dev->clock_dev = hfix_dt_get(dev->hw->rcc_device_name)) == NULL) {
-        free(drv_dev);
-        drv_dev = NULL;
+        /* v141c：静态单例不 free */
         WM_DRV_CRYP_TRACE_FAIL();
         dev->state = WM_DEV_ST_UNINIT;
         return WM_ERR_FAILED;

@@ -194,8 +194,7 @@ static int wm_w800_drv_hash_init(wm_device_t *device)
                    (void *)dev->hw->reg_base,
                    (void *)dev->name, dev->name ? dev->name : "(null)",
                    (void *)dev->ops, (int)dev->state);
-        free(drv_dev);
-        drv_dev = NULL;
+        /* v141c：drv_dev 是静态单例——不能 free（rcc 查询失败路径） */
         WM_DRV_HASH_TRACE_FAIL();
         dev->state = WM_DEV_ST_UNINIT;
         return WM_ERR_FAILED;
