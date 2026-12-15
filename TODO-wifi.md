@@ -186,3 +186,20 @@
 - 但 X 仍偶发（多轮连续重试时 1 次）——说明除 hash/cryp 外还有
   free 静态/坏指针的路径，或 ext_callback 自环残留影响
 - 堆快照多轮对比被 X 打断（X 后设备死）——下轮单步采样
+
+### 2026-12-17 深夜：当前断点定位
+- 【事实链】（多轮验证）：
+  1. 装配后连接：nm 收到消息、start connecting 打印 ✓
+  2. macsw/wpa 线程挂起正常（stat=7）
+  3. 1.9s 后 reason 15（WPA2）/ connected（开放）✓
+  4. reason 15 后 2s 内 stop → 无 X、设备稳定
+  5. 【但】stop 后 nm 状态机停摆：重发 wifi 命令不再产生任何事件
+     （无 connecting/reason/connected，state 恒 3）
+  6. 连续 PING 探测：ret=-1 恒定（ap_ctrl_iface=NULL，STA 不可用）
+  7. 数轮后设备静默（SDK 线程集体消失，只剩 ota/led/main）
+- 【当前断点】：stop_wifi_station 之后，nm 的消息处理管线死掉。
+  wm_nm 线程活着（stat=2）但不再响应 START_CONNECT 消息。
+  下次连接的消息投递（queue_send ret=0）成功但无效果——
+  消息进了队列但 nm 主循环不再 recv（或 recv 后 break 出循环）。
+- 【下轮方向】：检查 wm_nm_wifi_task 主循环在 stop 后的行为
+  （WM_NM_EXIT 状态？s_nm_wifi.sta_state 被 stop 置 EXIT？）
