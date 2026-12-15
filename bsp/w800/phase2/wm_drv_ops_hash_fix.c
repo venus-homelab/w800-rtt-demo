@@ -57,6 +57,7 @@ struct eh_slot_tag {
 #define EH_SLOTS 4
 static struct eh_slot_tag eh_pool[EH_SLOTS];
 static volatile uint32_t eh_age_gen;
+volatile unsigned int eh_abandon;   /* v154：单飞作废的在飞槽计数（eapol_hook 观测用） */
 
 static void *eh_slot_get(void *ctx, int create)
 {
@@ -652,13 +653,23 @@ int wm_drv_sha1_start(wm_device_t *dev, wm_drv_hash_cfg_t *ctx)
         u.v = eh_slot_get((void *)ctx, 1);
         sl = u.s;
         if (!sl) {
-            /* v152b：LRU 抢占（宁可让别人的哈希算错，也绝不死/洪水） */
-            int k = 0;
-            for (i = 0; i < EH_SLOTS; i++)
-                if (eh_pool[i].age >= eh_pool[k].age) k = i;
-            eh_pool[k].in_use = 1;
-            eh_pool[k].ctx = (void *)ctx;
-            sl = &eh_pool[k];
+            rt_kprintf("[sha1!] POOLFULL ctx=%p thread=%s\r\n",
+                       (void *)ctx, eh_thread_name());
+        }
+        /* v154：单飞。实测（v153）start 的唯一调用方是 sha1_vector、唯一线程是
+         * wpa_supplicant，所有哈希严格串行 ⇒ 新 start 出现而槽满（或命中的是
+         * 别的 ctx）= 上个序列只 start 没 final（槽泄漏） ⇒ 作废全部在飞槽，
+         * 从干净槽开始。宁可（理论上可能的）交错序列算错，也绝不让泄漏槽把
+         * 后续每一次 PBKDF2 全部污染成随机值。 */
+        for (i = 0; i < EH_SLOTS; i++) {
+            if (&eh_pool[i] != sl && eh_pool[i].in_use) eh_abandon++;
+            eh_pool[i].in_use = (i == (int)(sl ? (sl - eh_pool) : -1));
+            eh_pool[i].ctx    = (&eh_pool[i] == sl) ? (void *)ctx : (void *)0;
+        }
+        if (!sl) {
+            sl = &eh_pool[0];
+            sl->in_use = 1;
+            sl->ctx = (void *)ctx;
         }
         sl->state[0] = 0x67452301UL; sl->state[1] = 0xEFCDAB89UL;
         sl->state[2] = 0x98BADCFEUL; sl->state[3] = 0x10325476UL;

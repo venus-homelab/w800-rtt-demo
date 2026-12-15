@@ -209,8 +209,11 @@ void __wrap_wpa_config_update_psk(void *ssid)
     char hex[80];
     unsigned int i;
     static const char hc[] = "0123456789abcdef";
-    rt_kprintf("[eh] upd_psk ssid=%p pass=%p salt=%p saltlen=%u\r\n",
-               ssid, sp, ss, sl);
+    {
+        extern volatile unsigned int eh_abandon;
+        rt_kprintf("[eh] upd_psk ssid=%p pass=%p salt=%p saltlen=%u abandon=%u\r\n",
+                   ssid, sp, ss, sl, eh_abandon);
+    }
     if (EH_RAM_OK((unsigned int)(uintptr_t)sp)) {
         rt_kprintf("[eh] pass='%s'\r\n", sp);
     }
