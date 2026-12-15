@@ -403,6 +403,28 @@ static void ota_cmd_exec(const char *line)
                 bt_str("\r\n");
             }
         }
+    } else if (line_is(line, "wpa")) {
+        /* v137：wpa ctrl iface 直通（无日志洪水的协议通道）——
+         * wpa <CMD> → send_to_wpa_supplicant_ctrl_iface(1, CMD, NULL)
+         * 例：wpa STATUS / wpa PING / wpa LOG_LEVEL */
+        {
+            extern int send_to_wpa_supplicant_ctrl_iface(int type, const char *cmd, void *extra);
+            extern void bt_str(const char *s);
+            char *a = (char *)line + 3;
+            while (*a == ' ') a++;
+            if (*a) {
+                bt_str("\r\n[wpa] ");
+                bt_str(a);
+                bt_str(" ->\r\n");
+                /* 响应走 SDK 日志通道（wm_log）——INFO 级可见 */
+                int r = send_to_wpa_supplicant_ctrl_iface(1, a, RT_NULL);
+                bt_str("[wpa] ret=");
+                bt_num((unsigned)r);
+                bt_str("\r\n");
+            } else {
+                bt_str("\r\n[wpa] ? (STATUS|PING|...)\r\n");
+            }
+        }
     } else if (line_is(line, "tcp")) {
         /* v134：TCP 连通性探测（判跨网段路由）——tcp <ip> <port> */
         {
