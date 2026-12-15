@@ -68,8 +68,7 @@ int __wrap_wpa_sm_rx_eapol(void *sm, const unsigned char *src_addr,
 extern void __real_wm_wifi_drv_send_eapol(const unsigned char *buf, unsigned int len);
 void __wrap_wm_wifi_drv_send_eapol(const unsigned char *buf, unsigned int len)
 {
-    rt_kprintf("[eh] drv_send_eapol len=%u type=%02x
-\n",
+    rt_kprintf("[eh] drv_send_eapol len=%u type=%02x\r\n",
                (unsigned)len, (len > 5) ? buf[5] : 0);
     __real_wm_wifi_drv_send_eapol(buf, len);
 }
@@ -80,11 +79,9 @@ int __wrap_tls_wl_if_send_eapol(void *ctx, const unsigned char *buf,
                                unsigned int len)
 {
     int r;
-    rt_kprintf("[eh] if_send_eapol ctx=%p len=%u
-\n", ctx, (unsigned)len);
+    rt_kprintf("[eh] if_send_eapol ctx=%p len=%u\r\n", ctx, (unsigned)len);
     r = __real_tls_wl_if_send_eapol(ctx, buf, len);
-    rt_kprintf("[eh] if_send_eapol ret=%d
-\n", r);
+    rt_kprintf("[eh] if_send_eapol ret=%d\r\n", r);
     return r;
 }
 
