@@ -103,19 +103,29 @@ u32_t sys_arch_sem_wait(sys_sem_t *sem, u32_t timeout)
     if ((sem == RT_NULL) || (*sem == SYS_SEM_NULL)) return 0;
     to = (timeout == 0) ? RT_WAITING_FOREVER : (rt_int32_t)timeout; /* 1ms=1tick */
 
-    /* v122：入口观测（v110 的打印挂在返回后——挂起中永远看不到！） */
+    /* v127：入口观测改 bt_* 裸通道（rt_kprintf 在 console 缓冲满时不可靠） */
     {
         extern volatile unsigned int g_dbg_mask;
-        if (g_dbg_mask & 0x4)
-            rt_kprintf("[sys] sem_wait ENTER sem=%p val=%p to=%d\n",
-                       (void *)sem, sem ? (void *)*sem : RT_NULL, (int)to);
+        extern void bt_str(const char *s);
+        extern void bt_hex(unsigned int v);
+        if (g_dbg_mask & 0x4) {
+            bt_str("[sw] in sem=");
+            bt_hex((unsigned int)(uintptr_t)(sem ? *sem : RT_NULL));
+            bt_str(" to=");
+            bt_hex((unsigned int)to);
+            bt_str("\r\n");
+        }
     }
     ret = rt_sem_take((rt_sem_t)*sem, to);
     {
         extern volatile unsigned int g_dbg_mask;
-        if (g_dbg_mask & 0x4)
-            rt_kprintf("[sys] sem_wait EXIT sem=%p ret=%d\n",
-                       (void *)sem, (int)ret);
+        extern void bt_str(const char *s);
+        extern void bt_hex(unsigned int v);
+        if (g_dbg_mask & 0x4) {
+            bt_str("[sw] out ret=");
+            bt_hex((unsigned int)ret);
+            bt_str("\r\n");
+        }
     }
     return (ret == RT_EOK) ? 0 : SYS_ARCH_TIMEOUT;
 }
@@ -206,9 +216,13 @@ void sys_mbox_post(sys_mbox_t *mbox, void *msg)
          * 验证 API_CALL 消息是否真的进了 tcpip mbox。 */
         {
             extern volatile unsigned int g_dbg_mask;
-            if (g_dbg_mask & 0x2)
-                rt_kprintf("[sys] post mbox=%p q=%p msg=%p\n",
-                           (void *)mbox, (void *)*mbox, (void *)msg);
+            extern void bt_str(const char *s);
+            extern void bt_hex(unsigned int v);
+            if (g_dbg_mask & 0x2) {
+                bt_str("[pw] post msg=");
+                bt_hex((unsigned int)(uintptr_t)msg);
+                bt_str("\r\n");
+            }
         }
         while (rt_mq_send((rt_mq_t)*mbox, &msg, sizeof(void *)) != RT_EOK)
             rt_thread_mdelay(1);
