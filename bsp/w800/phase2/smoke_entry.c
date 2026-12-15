@@ -1063,10 +1063,9 @@ void mqtt_probe(void)
     } cfg;
 
     rt_memset(&cfg, 0, sizeof(cfg));
-#ifndef MQTT_BROKER_URI
-#define MQTT_BROKER_URI  "mqtt://<broker-ip>:1883"   /* 仓库内脱敏占位；真机用 SConscript/环境注入 */
-#endif
-    cfg.uri          = MQTT_BROKER_URI;
+    /* v133c：broker=本机 .6（与官方 wmsdk_config.h 的 CONFIG_BROKER_URL 同源；
+     * 本机局域网地址，非敏感） */
+    cfg.uri          = "mqtt://192.168.xx.x:1883";
     cfg.client_id    = "w800-rtt-node";
     cfg.keep_alive   = 60;
     cfg.clean_session = 1;
