@@ -40,12 +40,14 @@
 struct eh_slot_tag {
     void *ctx;                       /* 归属的调用方 ctx（sha1_vector 栈帧） */
     int   in_use;
+    uint32_t age;                    /* LRU：越大越久没用 */
     uint32_t state[5];
     uint32_t lengthHi, lengthLo, curlen;
     uint8_t  buf[64];
 };
 #define EH_SLOTS 4
 static struct eh_slot_tag eh_pool[EH_SLOTS];
+static volatile uint32_t eh_age_gen;
 
 static void *eh_slot_get(void *ctx, int create)
 {
@@ -631,17 +633,23 @@ int wm_drv_sha1_start(wm_device_t *dev, wm_drv_hash_cfg_t *ctx)
     {
         struct eh_slot_tag *sl;
         union { struct eh_slot_tag *s; void *v; } u;
+        int i;
         u.v = eh_slot_get((void *)ctx, 1);
         sl = u.s;
         if (!sl) {
-            rt_kprintf("[sha1!] POOLFULL ctx=%p thread=%s\r\n",
-                       (void *)ctx, eh_thread_name());
-            return WM_ERR_FAILED;
+            /* v152b：LRU 抢占（宁可让别人的哈希算错，也绝不死/洪水） */
+            int k = 0;
+            for (i = 0; i < EH_SLOTS; i++)
+                if (eh_pool[i].age >= eh_pool[k].age) k = i;
+            eh_pool[k].in_use = 1;
+            eh_pool[k].ctx = (void *)ctx;
+            sl = &eh_pool[k];
         }
         sl->state[0] = 0x67452301UL; sl->state[1] = 0xEFCDAB89UL;
         sl->state[2] = 0x98BADCFEUL; sl->state[3] = 0x10325476UL;
         sl->state[4] = 0xC3D2E1F0UL;
         sl->lengthHi = sl->lengthLo = sl->curlen = 0;
+        sl->age = ++eh_age_gen;      /* LRU 新鲜度 */
     }
     return WM_ERR_SUCCESS;
 }
@@ -662,6 +670,7 @@ int wm_drv_sha1_update(wm_device_t *dev, wm_drv_hash_cfg_t *ctx, const unsigned 
         u.v = eh_slot_get((void *)ctx, 0);
         sl = u.s;
         if (!sl) return WM_ERR_FAILED;
+        sl->age = ++eh_age_gen;
         while (len > 0) {
             uint32_t n = len < (64u - sl->curlen) ? len : (64u - sl->curlen);
             memcpy(sl->buf + sl->curlen, in, n);
@@ -702,6 +711,7 @@ int wm_drv_sha1_final(wm_device_t *dev, wm_drv_hash_cfg_t *ctx, unsigned char *o
         u.v = eh_slot_get((void *)ctx, 0);
         sl = u.s;
         if (!sl) return WM_ERR_FAILED;
+        sl->age = ++eh_age_gen;
         /*  bit length 累加（对齐官方 final：curlen<<3） */
         n = (sl->lengthLo + (sl->curlen << 3)) & 0xFFFFFFFFUL;
         if (n < sl->lengthLo) sl->lengthHi++;
