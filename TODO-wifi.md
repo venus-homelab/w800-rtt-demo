@@ -67,3 +67,20 @@
   UART0 base=0x40010600（FIFO_STATUS@+0x1C bits[5:0]=tx count）
 - git：resume-wifi 分支；稳定点随手 commit（用户要求），出乱子
   git revert 回稳定态。
+
+## 2026-12-15 追加待办
+
+### MQTT 排查（IP 已通，connect ret=-5001）
+- 现象：init ✓ → connect -5001（通用失败）；TCP 直连 broker 已验证可达
+  （tcp 192.168.xx.x:1883 CONNECTED）
+- 期间设备静默一次（需手动复位）——MQTT 库内部疑似有死点
+- 排查方向：
+  1. wm_mqtt_client_init/connect 的垫片交互（mbedtls 内存池、库内线程/信号量）
+  2. uri 解析（mqtt:// IP 直连，无 DNS）
+  3. keep_alive 60/clean_session=1 参数核对官方例程
+  4. 库内线程创建是否走了我们的 task_create（prio 映射）
+- 复现命令：`wifi SSIDA ` → `wifi mqtt`
+
+### WPA2 reason 15（当前进行中）
+- 热点已切 WPA2（SSIDA/XXXXXXXX），开始排查
+- 假设：v131 修复后（tcpip 不再死循环），4-way 握手 EAPOL 能否走通
