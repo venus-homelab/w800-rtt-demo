@@ -222,3 +222,11 @@
   sdk_shim → wm_nm_lwip 放行分支 suspend？suspend 不退出。
   【待查】：nm 线程为何消失（self-delete 路径）。
 - tmr 命令的 t53 定时器实测 100 tick 精确触发（v61）——定时器好。
+
+### 2026-12-17 收工补充：nm self-delete = 栈损坏下游症状
+- nm 线程消失路径：wm_nm_wifi_task 尾部有 task_del(NULL)（自删），
+  while(1) 正常不退出 → 消失=栈被踩坏（返回地址变垃圾"落"到函数尾）
+- 与 X 风暴同根：堆/栈损坏的两种表现
+- 已写入 AGENTS.md 的 commit 前审计纪律继续执行
+- 明日优先：审计 v141b/c/e/f 各次"修复"的 diff（按新纪律），
+  确认没有引入新问题，然后回到 WPA2 关联失败本身
