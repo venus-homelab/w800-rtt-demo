@@ -230,3 +230,51 @@
 - 已写入 AGENTS.md 的 commit 前审计纪律继续执行
 - 明日优先：审计 v141b/c/e/f 各次"修复"的 diff（按新纪律），
   确认没有引入新问题，然后回到 WPA2 关联失败本身
+
+---
+
+## 🏆 2026-12-15 深夜：WPA2 reason 15 根因实锤 + WiFi 全通（tag v0.2.0）
+
+### 现象与最终结论
+- 现象：`wifi SSIDA XXXXXXXX` → 1.9s 后 `reason is 15`
+  （WM_WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT，AP 侧握手超时取消关联）。
+- **根因**：blob（libwpa_supplicant.a）的 `wpa_ssid->psk` 配置管道坏，
+  `wpa_config_update_psk → wpa_supplicant_set_suites → wpa_sm_set_pmk`
+  实际注入 SM 的是垃圾常量 `36 8e c6 47...`（多 boot 恒定，既非正确 PMK
+  `4f935cb8...`，也非任何常见口令的 PBKDF2；同函数内算出的 psk 每次随机）。
+  PMK 错 → msg2 的 MIC 错 → AP 丢弃 msg2 → 重传到超时 → reason 15。
+
+### 实锤链（v147~v159 逐层剥离，半天时间）
+| 版本 | 手段 | 结论 |
+|---|---|---|
+| v147/v147b | --wrap 钩子观测 EAPOL 全链（注册点/wpas收包/SM收/SM发/驱动RX） | msg1 收、msg2 发、`if_send_eapol ret=0`——**链路层全好** |
+| v148/v155 | hmactest：RFC2202/长key/100B/多段 vec2·vec3 | HMAC-SHA1 算法本体与主机**逐字节一致** |
+| v149 | wrap `wpa_config_update_psk` 打 PBKDF2 三入参 | pass='XXXXXXXX' salt='SSIDA' len=5 **输入全对**，但结果每次随机 |
+| v151/v153 | sha1 调用方+线程+NESTED 跟踪 | 唯一调用方 `sha1_vector`、唯一线程 `wpa_supplicant`——**无并发无栈scribble** |
+| v152/v154 | SHA1 状态池/单飞（.bss 槽+按 ctx 归属） | 存储层洗清，仍随机 ⇒ 与状态存储无关 |
+| v156 | pmktest：blob 的 pbkdf2_sha1 vs 手搓版 | **blob 的 pbkdf2_sha1 本身完全正确**（与主机一致） |
+| v158/v159 | wrap `wpa_sm_set_pmk` 强制注入预算 PMK | **握手立刻全通**（msg1→2→3→4→connected→DHCP IP） |
+
+### 修复（生产态，v161）
+- `bsp/w800/phase2/eapol_hook.c`：--wrap `wpa_sm_set_pmk`，
+  用固件自带 pbkdf2_sha1 按 shell 凭据（连接前预算一次）强制注入正确 PMK。
+- `bsp/w800/phase2/smoke_entry.c`：smoke_entry 入口把 ssid/pwd 存入
+  `g_conn_ssid/g_conn_pwd`，并预算 `g_forced_pmk`（v158 教训：绝不能放进
+  set_pmk 热点跑 PBKDF2——2s CPU 必被 WDT 咬死）。
+- 构建：`bsp/w800/SConstruct` 只保留 `wpa_sm_set_pmk` 一个功能性 wrap。
+
+### 实测（v159/v160，热点侧已确认设备在线）
+```
+[eh] rx t=10148 len=99     ← msg1
+[eh] tx t=10149 len=121    ← msg2
+[eh] rx t=10153 len=155    ← msg3（带 GTK）
+[eh] tx t=10155 len=99     ← msg4
+[I] (23602) wm_nm_core: SSIDA is connected
+[I] (24357) wm_nm_core: sta got ip: 192.168.210.51
+```
+
+### 经验（可复用）
+- **预编译 blob 不可改时，--wrap 是最强非侵入观测/修复手段**：
+  钩子旁路打印不改执行路径；再进一步可直接改参数（本次的 PMK 注入）。
+- 判定性实验 > 反复观测：每个版本先设计"一锤定音"的判据（对拍主机算值）。
+- 观测代码自身也是负载：握手期打印洪水/WDT 会伪装成"随机故障"。
