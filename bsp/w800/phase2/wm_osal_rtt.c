@@ -838,6 +838,11 @@ wm_os_status_t wm_os_internal_queue_receive(wm_os_queue_t queue, void **msg, uin
     void *item = RT_NULL;
     if (msg == RT_NULL) return WM_OS_INVALID;
     if (!WM_Q_TYPE_OK(queue)) { *msg = RT_NULL; return WM_OS_FAIL; }   /* v87 */
+    {
+        extern volatile unsigned int g_dbg_mask;
+        if (g_dbg_mask & 0x4)
+            rt_kprintf("[qrecv] q=%p wt=%u\n", (void *)queue, (unsigned)wait_time);
+    }
     if (rt_interrupt_get_nest() > 0) e = rt_mq_recv((rt_mq_t)queue, &item, sizeof(void *), 0);
     else                             e = rt_mq_recv((rt_mq_t)queue, &item, sizeof(void *), WM_TICKS(wait_time));
     if (e >= 0) { *msg = item; return WM_OS_SUCCESS; }   /* >=0 = 收到字节数 */
