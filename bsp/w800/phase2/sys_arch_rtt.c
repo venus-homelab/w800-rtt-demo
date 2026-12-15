@@ -226,7 +226,14 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
     rt_int32_t to;
     void *dummy;
 
-    if ((mbox == RT_NULL) || (*mbox == SYS_MBOX_NULL) || !SMK_MBOX_Q_OK(*mbox)) return 0;
+    if ((mbox == RT_NULL) || (*mbox == SYS_MBOX_NULL) || !SMK_MBOX_Q_OK(*mbox)) {
+        /* v120：门控失败观测（v119 遗留疑案：fetch 明细 0 = 可能全走这里空转）*/
+        extern volatile unsigned int g_dbg_mask;
+        if (g_dbg_mask & 0x2)
+            rt_kprintf("[sys] fetch GATE-FAIL mbox=%p val=%p\n",
+                       (void *)mbox, mbox ? (void *)*mbox : RT_NULL);
+        return 0;
+    }
     if (msg == RT_NULL) msg = &dummy;
     /* v106：fetch/post 打印已定位完毕，关闭——死循环刷屏会吃光串口带宽
      * （实测 27 条/s × 50B = 115200 全带宽），ota/命令通道全灭。 */
