@@ -16,6 +16,7 @@
  * 观测打印统一走 rt_kprintf（低频，每轮连接仅几帧，无洪水风险）。
  */
 #include <string.h>
+#include <stdint.h>
 
 extern int rt_kprintf(const char *fmt, ...);
 
@@ -52,6 +53,61 @@ int __wrap_wpa_sm_rx_eapol(void *sm, const unsigned char *src_addr,
     r = __real_wpa_sm_rx_eapol(sm, src_addr, buf, len);
     rt_kprintf("[eh] sm_rx_eapol ret=%d\r\n", r);
     return r;
+}
+
+/* ============ 5. v147b：驱动侧 RX 投递链 ============
+ * 实测（v147）：eapol_cb_register 成功（cb=0x0804bef0），但 wpas_rx_eapol
+ * 零调用 = EAPOL 帧没被投到已注册回调。断点在 libmacsw 内部：
+ *   ieee80211_frame_allowed(ctx, frame) —— 闸门（返回 0 = 丢帧）
+ *   ieee80211_deliver_frame(ctx, frame)  —— 从 *(ctx+0)→+4→+0x14
+ *                                              取已注册的 eapol cb 调用
+ * 只对 EAPOL 帧（frame+0x38 指向的以太头 h_proto=88 8E）打印，无洪水。
+ */
+#define EH_RAM_OK(v) ((v) >= 0x20000000u && (v) < 0x20080000u)
+static int eh_is_eapol(void *frame)
+{
+    char *f = (char *)frame;
+    unsigned char *eth;
+    if (!EH_RAM_OK((unsigned int)(uintptr_t)f)) return 0;
+    eth = *(unsigned char **)(f + 0x38);
+    if (!EH_RAM_OK((unsigned int)(uintptr_t)eth)) return 0;
+    return (eth[0xc] == 0x88 && eth[0xd] == 0x8e);
+}
+
+static void eh_print_chain(void *ctx, const char *where)
+{
+    char **p1 = (char **)ctx;
+    char **p2;
+    void  *cb = NULL;
+    if (EH_RAM_OK((unsigned int)(uintptr_t)p1) && *p1 &&
+        EH_RAM_OK((unsigned int)(uintptr_t)*p1)) {
+        p2 = (char **)((char *)*p1 + 4);
+        if (EH_RAM_OK((unsigned int)(uintptr_t)p2)) {
+            cb = *(void **)((char *)p2 + 0x14);
+        }
+    }
+    rt_kprintf("[eh] %s ctx=%p sta=%p cb=%p\r\n", where, ctx, *p1, cb);
+}
+
+extern int __real_ieee80211_frame_allowed(void *ctx, void *frame);
+int __wrap_ieee80211_frame_allowed(void *ctx, void *frame)
+{
+    /* 只调用一次真身（禁止双重调用——v146 教训），结果原样返回 */
+    int r = -1;
+    int eapol = eh_is_eapol(frame);
+    if (eapol) eh_print_chain(ctx, "frame_allowed");
+    r = __real_ieee80211_frame_allowed(ctx, frame);
+    if (eapol) rt_kprintf("[eh] allowed ret=%d\r\n", r);
+    return r;
+}
+
+extern int __real_ieee80211_deliver_frame(void *ctx, void *frame);
+int __wrap_ieee80211_deliver_frame(void *ctx, void *frame)
+{
+    if (eh_is_eapol(frame)) {
+        eh_print_chain(ctx, "deliver_frame");
+    }
+    return __real_ieee80211_deliver_frame(ctx, frame);
 }
 
 /* ============ 4. wpa SM 发包 ============ */

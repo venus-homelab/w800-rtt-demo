@@ -47,6 +47,8 @@ EH_WRAPS = [
     'wpa_supplicant_rx_eapol',
     'wpa_sm_rx_eapol',
     'wpa_eapol_key_send',
+    'ieee80211_deliver_frame',
+    'ieee80211_frame_allowed',
 ]
 for _s in EH_WRAPS:
     env['LINKFLAGS'] += ' -Wl,--wrap=' + _s
