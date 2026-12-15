@@ -133,30 +133,15 @@ static void smk_assert_hook(const char *ex_string, const char *func, rt_size_t l
 {
     extern void bt_str(const char *s);
     extern void bt_num(unsigned int v);
-    extern void bt_hex(unsigned int v);
-    extern rt_err_t rt_backtrace(void);
-    volatile unsigned int sp;
-    volatile unsigned int *q;
-    int k;
 
+    /* v129：只打一行（v92 的栈 dump + rt_backtrace 走 RTT console，
+     * 断言风暴时 console 内部锁的断言连锁放大——v129 实测 140KB/12s）。
+     * 定位靠 func/line 已足够；现场取证改用一次性 dumps。 */
     bt_str("\r\n[assert] ");
     bt_str(func ? func : "?");
     bt_str(" L");
     bt_num((unsigned int)line);
-    bt_str(" ex=");
-    bt_str(ex_string ? ex_string : "?");
     bt_str("\r\n");
-    /* v92：现场取证——当前栈 24 字（_rt_mq_send_wait 帧 + 各层 caller 的
-     * 保存寄存器/参数，mq 指针就在其中）+ RTT backtrace（打 caller PC） */
-    sp = (unsigned int)(uintptr_t)&sp;
-    q  = (volatile unsigned int *)sp;
-    for (k = 0; k < 24; k += 4) {
-        bt_str("[assert] s+"); bt_hex(k * 4); bt_str(": ");
-        bt_hex(q[k]); bt_str(" "); bt_hex(q[k+1]); bt_str(" ");
-        bt_hex(q[k+2]); bt_str(" "); bt_hex(q[k+3]); bt_str("\r\n");
-    }
-    rt_backtrace();
-    bt_str(" — kill thread, keep system\r\n");
     if (rt_interrupt_get_nest() == 0)
     {
         rt_thread_t self = rt_thread_self();
