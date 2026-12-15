@@ -613,7 +613,7 @@ int wm_drv_md5(const void *in_buf, unsigned int in_len, void *md5_hash)
 
 /* G-150：SHA1 改用【调用方自己的 ctx】存储中间状态，废弃单一静态 sw_sha1。
  * 【G-36 静态上下文 = reason 15 的最终根因】：
- * v149 实锤 PBKDF2("XXXXXXXX","SSIDA") 在固件里每次算出不同值
+ * v149 实锤 PBKDF2(口令,SSID) 输入全对但在固件里每次算出不同值
  * （f2651848/7960702f/e8f57788…）——输入恒定输出随机 ⇒ 计算途中上下文被
  * 别的线程改写。连接期 SM 生成 SNonce（os_random 兜底路径）与 PBKDF2 并发
  * 调 wm_drv_sha1_*，静态 sw_sha1 被互相冲掉 → PMK 错 → 4-way MIC 错 →

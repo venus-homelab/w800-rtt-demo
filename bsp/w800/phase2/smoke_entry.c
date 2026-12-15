@@ -1131,7 +1131,7 @@ void mqtt_probe(void)
     rt_memset(&cfg, 0, sizeof(cfg));
     /* v133c：broker=本机 .6（与官方 wmsdk_config.h 的 CONFIG_BROKER_URL 同源；
      * 本机局域网地址，非敏感） */
-    cfg.uri          = "mqtt://192.168.xx.x:1883";
+    cfg.uri          = "<mqtt-broker-url>";   /* 运行时按串口命令指定，勿入库 */
     cfg.client_id    = "w800-rtt-node";
     cfg.keep_alive   = 60;
     cfg.clean_session = 1;

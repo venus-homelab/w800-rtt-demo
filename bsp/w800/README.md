@@ -448,7 +448,7 @@ API_CALL 永不 signal → nm 卡 CONNECTING。
 
 ### MQTT 首测（v133c/v134）
 - `wifi mqtt`：init ✓ → connect ret=-5001（通用失败）
-- `tcp 192.168.xx.x 1883`：**CONNECTED** —— 跨网段路由通（手机热点
+- `tcp <host> <port>`：**CONNECTED** —— 跨网段路由通（手机热点
   210.x → 家里 31.x 可达，手机热点未开隔离）
 - 网络 OK 但 MQTT 失败 → 下一步查 wm_mqtt 库内部（可能 DNS？uri 是 IP
   直连不存在；可能 TLS/端口/库初始化）。
@@ -457,8 +457,8 @@ API_CALL 永不 signal → nm 卡 CONNECTING。
 
 ### 复现命令
 - `wifi SSIDA `（开放网络；当前手机热点模式）
-- `wifi SSIDA XXXXXXXX`（WPA2；需手机切热点加密模式）
-- `wifi mqtt`（broker=192.168.xx.x:1883，本机 mosquitto）
+- `wifi <ssid> <pwd>`（WPA2 手机热点，凭据串口现场传入）
+- `wifi mqtt`（broker 由串口命令指定，勿入库）
 - `tcp <ip> <port>`（TCP 连通性探测）
 - `dbg status|on|off|log|sys`（调试打印动态开关）
 
@@ -483,7 +483,7 @@ tag `v0.2.0` = WiFi 里程碑（WPA2 + DHCP + IP 全通）。
 
 ### 复现/验证命令
 ```
-wifi SSIDA XXXXXXXX        # 连接（自动预算 PMK 并强制注入）
+wifi <ssid> <pwd>           # 连接（自动预算 PMK 并强制注入）
 wifi info                  # 看 nm state / IP
 hmactest                   # HMAC-SHA1 自拍（应与主机 python 一致）
 pmktest                    # PBKDF2 自拍（blob 版 vs 手搓版）
@@ -493,5 +493,5 @@ pmktest                    # PBKDF2 自拍（blob 版 vs 手搓版）
 - PMK 强制注入是"绕过 blob 坏管道"的修法；更正统的修法是找到
   `wpa_config_update_psk`/`wpa_supplicant_set_suites` 管道为何注入垃圾
   （wpa_ssid 实例不一致嫌疑：upd_psk 写的 struct 与 set_suites 读的不是同一个）。
-- MQTT：手机热点网段 192.168.210.x 与 broker（192.168.xx.x:1883）不同网段，
+- MQTT：手机热点网段（192.168.210.x）与 broker（192.168.31.x）不同网段，
   需用户决策 broker 位置或改用可达 AP。

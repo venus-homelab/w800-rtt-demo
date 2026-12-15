@@ -369,26 +369,49 @@ static void ota_cmd_exec(const char *line)
             unsigned char mine[32];
             unsigned char tmp[20], tmp2[20];
             unsigned char cnt[4] = {0, 0, 0, 1};
+            const char *conn_ssid = 0;
+            const char *conn_pwd = 0;
+            unsigned int pwlen = 0;
             int i, j, k, r;
             static const char *h = "0123456789abcdef";
             const unsigned char *addr[2];
             unsigned int len[2];
 
-            r = pbkdf2_sha1("XXXXXXXX", (const unsigned char *)"SSIDA", 5, 4096, out, 32);
+            {
+                /* 用最近一次 wifi 命令的凭据（运行时全局，不入库） */
+                extern char g_conn_ssid[];
+                extern char g_conn_pwd[];
+                if (!g_conn_ssid[0] || !g_conn_pwd[0]) {
+                    bt_str("[pmk] 先用 wifi <ssid> <pwd> 连一次\r\n");
+                    return;
+                }
+                conn_ssid = g_conn_ssid; conn_pwd = g_conn_pwd;
+                while (conn_pwd[pwlen]) pwlen++;
+            }
+            {
+                unsigned int sl = 0;
+                while (conn_ssid[sl]) sl++;
+                r = pbkdf2_sha1(conn_pwd, (const unsigned char *)conn_ssid, sl, 4096, out, 32);
+            }
             bt_str("[pmk] blob ret="); bt_num((unsigned)r); bt_str(" ");
             for (i = 0; i < 32; i++) { bt_putc(h[out[i] >> 4]); bt_putc(h[out[i] & 0xF]); }
             bt_str("\r\n");
 
             /* 手搓 PBKDF2（单块 32B，c=4096，U1=HMAC(P,S||int32BE(1))） */
-            addr[0] = (const unsigned char *)"SSIDA"; len[0] = 5;
+            {
+                unsigned int sl = 0;
+                while (conn_ssid[sl]) sl++;
+                addr[0] = (const unsigned char *)conn_ssid; len[0] = sl;
+            }
             addr[1] = cnt;                     len[1] = 4;
-            if (hmac_sha1_vector((const unsigned char *)"XXXXXXXX", 8, 2, addr, len, tmp)) {
+            if (hmac_sha1_vector((const unsigned char *)conn_pwd, pwlen, 2, addr, len, tmp)) {
                 bt_str("[pmk] mine FAIL U1\r\n");
             } else {
                 os_memcpy(mine, tmp, 20);
                 for (k = 1; k < 4096; k++) {
                     const unsigned char *a1 = tmp; unsigned int l1 = 20;
-                    if (hmac_sha1_vector((const unsigned char *)"XXXXXXXX", 8, 1, &a1, &l1, tmp2)) {
+                (void)0;
+                    if (hmac_sha1_vector((const unsigned char *)conn_pwd, pwlen, 1, &a1, &l1, tmp2)) {
                         bt_str("[pmk] mine FAIL iter\r\n"); break;
                     }
                     os_memcpy(tmp, tmp2, 20);
