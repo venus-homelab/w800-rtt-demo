@@ -54,6 +54,13 @@ extern void rt_hw_us_delay(uint32_t us);
 #define WM_TICKS(t)   ((t) == WM_OS_WAIT_TIME_MAX ? RT_WAITING_FOREVER : (rt_int32_t)(t))
 #define WM_TICKS_MS(t) ((t) == WM_OS_WAIT_TIME_MAX ? RT_WAITING_FOREVER : (rt_int32_t)(t))
 
+/* v118：调试打印动态开关（用户提案落地）。
+ * 位定义：bit0=SDK日志DEBUG级  bit1=sys_arch fetch明细  bit2=sem_wait观测
+ *        bit3=SG dump 强制全开  bit4=memp/断言类放行记录
+ * 所有观测点先查掩码再打印，关闭时零开销（一个全局读）。shell 命令
+ * `dbg on|off|status`（applications/main.c）读写它。 */
+volatile unsigned int g_dbg_mask = 0;   /* 默认全关：干净串口 */
+
 const unsigned int HZ = 1000;   /* libmacsw 引用（=configTICK_RATE_HZ） */
 
 /* ================= csi_kernel ================= */
@@ -184,14 +191,12 @@ void wdt_setup_30s(void)
         extern int wm_log_set_vprintf(int (*user_vprintf)(const char *, va_list));
         wm_log_set_vprintf(smk_log_vprintf);
     }
-    /* v97：SDK 日志级别开到 DEBUG（默认 3=INFO）。通道修好后（v94：输出走
-     * RTT 控制台 FIFO、不再有 tx_polling 自旋）可以安全看全网日志——
-     * nm/wpa/macsw/lwip 的状态机决策全部可见，直接定位"nm 卡在等哪条
-     * 消息"。注意：量很大，115200 下会拖慢系统；定位后调回 INFO。 */
+    /* v118：日志级别回 INFO（DEBUG 全网日志会灌满 UART FIFO 拖死线程，
+     * v115 实锤）。调试期需要看全网日志时用 shell 命令 `dbg log` 临时开。 */
     {
         extern int wm_log_set_level(int level);
-        wm_log_set_level(4 /* WM_LOG_LEVEL_DEBUG */);
-        rt_kprintf("[os] sdk log level -> DEBUG\n");
+        wm_log_set_level(3 /* WM_LOG_LEVEL_INFO */);
+        rt_kprintf("[os] sdk log level -> INFO\n");
     }
     SMK_WDT_INTCLR = 1u; SMK_WDT_LOAD = SMK_WDT_LOAD30; SMK_WDT_CTRL = 3u;
     /* G-37：boot 最早（非 ISR）预填 ISR 事件池——wpa eloop 的懒事件创建经

@@ -101,8 +101,9 @@ u32_t sys_arch_sem_wait(sys_sem_t *sem, u32_t timeout)
      * tcpip_api_call → post + sem_signal；nm 等这个 sem——若永不 signalled
      * 则 connect_handle 停在那）。 */
     {
+        extern volatile unsigned int g_dbg_mask;
         static unsigned int sc = 0;
-        if ((++sc & 0x0F) == 1)
+        if ((g_dbg_mask & 0x4) && ((++sc & 0x0F) == 1))
             rt_kprintf("[sys] sem_wait %s #%u to=%d\n",
                        (ret == RT_EOK) ? "OK" : "TO", sc, (int)to);
     }
@@ -243,10 +244,11 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
         /* v108v2：按 tcpip_msg 真实布局解消息（tcpip.c：type 在首字段，
          * msg 联合体紧随）。type: 1=API 2=API_CALL 3=INPKT 4=TIMEOUT...
          * 打 type + 各型首函数指针——看 netif_add 的消息有没有来过。 */
+        extern volatile unsigned int g_dbg_mask;
         static unsigned int fc = 0;
         unsigned int *m = (unsigned int *)*msg;
         unsigned int type = m ? m[0] : 0xFFFFFFFFu;
-        if ((++fc <= 10) || ((fc & 0x3F) == 1))
+        if ((g_dbg_mask & 0x2) && ((++fc <= 10) || ((fc & 0x3F) == 1)))
             rt_kprintf("[sys] fetch #%u type=%u msg=%p fn=%p sem=%p caller=%p\n",
                        fc, type, (void *)*msg,
                        (m && type <= 6) ? (void *)m[2] : RT_NULL,

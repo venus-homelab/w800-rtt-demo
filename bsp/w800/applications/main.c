@@ -403,6 +403,44 @@ static void ota_cmd_exec(const char *line)
                 bt_str("\r\n");
             }
         }
+    } else if (line_is(line, "dbg")) {
+        /* v118：调试打印动态开关（不再为看日志重编重烧）。
+         * 用法：dbg status / dbg log (SDK日志DEBUG级) / dbg sys (fetch明细+sem观测)
+         *      dbg all / dbg off —— 位定义见 wm_osal_rtt.c g_dbg_mask */
+        {
+            extern volatile unsigned int g_dbg_mask;
+            extern void bt_num(unsigned int v);
+            char *a = (char *)line + 3;
+            while (*a == ' ') a++;
+            if (*a == 0 || line_is(a, "status")) {
+                bt_str("\r\n[dbg] mask=0x");
+                bt_hex(g_dbg_mask);
+                bt_str(" (bit0=logDEBUG bit1=sysfetch bit2=semwait)\r\n");
+            } else if (line_is(a, "on") || line_is(a, "all")) {
+                g_dbg_mask = 0x7;
+                bt_str("\r\n[dbg] ALL ON (log=DEBUG, sys on)\r\n");
+            } else if (line_is(a, "off")) {
+                g_dbg_mask = 0;
+                bt_str("\r\n[dbg] ALL OFF\r\n");
+            } else if (line_is(a, "log")) {
+                extern int wm_log_set_level(int level);
+                if (g_dbg_mask & 0x1) {
+                    g_dbg_mask &= ~0x1u;
+                    wm_log_set_level(3);
+                    bt_str("\r\n[dbg] sdk log -> INFO\r\n");
+                } else {
+                    g_dbg_mask |= 0x1u;
+                    wm_log_set_level(4);
+                    bt_str("\r\n[dbg] sdk log -> DEBUG\r\n");
+                }
+            } else if (line_is(a, "sys")) {
+                g_dbg_mask ^= 0x6;   /* bit1|bit2 一起切 */
+                bt_str("\r\n[dbg] sys obs ");
+                bt_str((g_dbg_mask & 0x6) ? "ON\r\n" : "OFF\r\n");
+            } else {
+                bt_str("\r\n[dbg] ? (status|on|off|log|sys)\r\n");
+            }
+        }
     } else if (line_is(line, "th")) {
         /* 2026-12-13 resume-wifi 新增：线程表（finsh 卡住/被抢 RX 时的替代 ps）
          * 为什么不用 finsh 的 ps：finsh RX 走 uart0_rx 轮询线程，和本线程裸读
@@ -454,7 +492,7 @@ static void ota_cmd_exec(const char *line)
     } else {
         bt_str("\r\n[cmd] ? ");
         bt_str(line);
-        bt_str(" (cmds: ver|upd:<size>|dump <hex>|wifi|th)\r\n");
+        bt_str(" (cmds: ver|upd:<size>|dump <hex>|wifi|th|dbg)\r\n");
     }
 }
 
