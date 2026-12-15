@@ -30,6 +30,15 @@
 #include <rtthread.h>
 #include "wm_log.h"
 
+/* v153：start 调用方跟踪开关（shell `dbg sha1` 打开）。
+ * v151/v152 证明：无论状态放调用方 ctx（栈scribble）、静态单例（并发互踩）、
+ * 还是 .bss 池（LRU 抢占），PBKDF2 结果都仍随机 ⇒ 干扰不在状态存储层，
+ * 而在【调用路径】——必须抓 start 的调用方，看 PBKDF2 期间除
+ * sha1_vector(0x802aa4c) 外还有没有别的路径（如 os_random/SNonce 兜底）。 */
+int g_eh_trace;
+static int eh_trace_cnt;
+void eh_trace_reset(void) { eh_trace_cnt = 0; }
+
 /* v152：SHA1 状态池。两个历史方案都栽过：
  *   【G-36 静态单上下文】多个线程/多次哈希交错调用互相冲掉 → PBKDF2 每次
  *     算出不同 PMK（v149 实锤 f2651848/7960702f/e8f57788…输入恒定输出随机）；
@@ -629,6 +638,12 @@ int wm_drv_sha1_start(wm_device_t *dev, wm_drv_hash_cfg_t *ctx)
     h->state[2] = 0x98BADCFEUL; h->state[3] = 0x10325476UL;
     h->state[4] = 0xC3D2E1F0UL;
     h->lengthHi = h->lengthLo = h->curlen = 0;
+    if (g_eh_trace && eh_trace_cnt < 64) {
+        eh_trace_cnt++;
+        rt_kprintf("[sha1] #%d start caller=%p thread=%s ctx=%p\r\n",
+                   eh_trace_cnt, __builtin_return_address(0),
+                   eh_thread_name(), (void *)ctx);
+    }
     /* v152：状态归槽（同一 ctx 重入 start = 新一轮哈希，就地重置） */
     {
         struct eh_slot_tag *sl;

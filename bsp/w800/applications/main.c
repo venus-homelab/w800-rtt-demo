@@ -492,6 +492,14 @@ static void ota_cmd_exec(const char *line)
                 g_dbg_mask ^= 0x6;   /* bit1|bit2 一起切 */
                 bt_str("\r\n[dbg] sys obs ");
                 bt_str((g_dbg_mask & 0x6) ? "ON\r\n" : "OFF\r\n");
+            } else if (line_is(a, "sha1")) {
+                /* v153：wm_drv_sha1_start 调用方跟踪（定位 PBKDF2 干扰源） */
+                extern int g_eh_trace;
+                extern void eh_trace_reset(void);
+                g_eh_trace = !g_eh_trace;
+                eh_trace_reset();
+                bt_str("\r\n[dbg] sha1 trace ");
+                bt_str(g_eh_trace ? "ON\r\n" : "OFF\r\n");
             } else {
                 bt_str("\r\n[dbg] ? (status|on|off|log|sys)\r\n");
             }
