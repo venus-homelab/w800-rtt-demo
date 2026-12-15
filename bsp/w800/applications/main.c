@@ -647,6 +647,9 @@ static void ota_cmd_sha1test(void)
 extern int hmac_sha1(const unsigned char *key, unsigned int key_len,
                      const unsigned char *data, unsigned int data_len,
                      unsigned char *mac);
+extern int hmac_sha1_vector(const unsigned char *key, unsigned int key_len,
+                            unsigned int num_elem, const unsigned char **addr,
+                            const unsigned int *len, unsigned char *mac);
 extern int wpa_eapol_key_mic(const unsigned char *key, unsigned int key_len,
                             int akmp, int ver, const unsigned char *buf,
                             unsigned int len, unsigned char *mic);
@@ -687,7 +690,27 @@ static void ota_cmd_hmactest(void)
     hmac_sha1(key80, 32, data100, 100, mac);
     hm_dump("[hmac] kck100 ", mac, 20);
 
-    /* 用例4：wpa_eapol_key_mic 直调（akmp=2 PSK, ver=2 HMAC-SHA1/AES） */
+    /* 用例4（v155）：多段 HMAC（PBKDF2 U1 的形态：salt||count 两段） */
+    {
+        unsigned char cnt[4];
+        int j;
+        for (j = 0; j < 32; j++) key80[j] = (unsigned char)(0x5a + j);
+        cnt[0] = 0; cnt[1] = 0; cnt[2] = 0; cnt[3] = 1;
+        hmac_sha1_vector(key80, 32, 2, (const unsigned char *[]){(unsigned char *)"SSIDA", cnt},
+                         (unsigned int[]){5, 4}, mac);
+        hm_dump("[hmac] vec2   ", mac, 20);
+    }
+
+    /* 用例3b：三段 */
+    {
+        unsigned char c3[4] = {0, 0, 0, 2};
+        hmac_sha1_vector(key80, 32, 3,
+                         (const unsigned char *[]){(unsigned char *)"red", (unsigned char *)"mi", c3},
+                         (unsigned int[]){3, 2, 4}, mac);
+        hm_dump("[hmac] vec3   ", mac, 20);
+    }
+
+    /* 用例5：wpa_eapol_key_mic 直调（akmp=2 PSK, ver=2 HMAC-SHA1/AES） */
     {
         unsigned char f[64];
         for (i = 0; i < 64; i++) f[i] = 0;
