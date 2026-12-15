@@ -103,16 +103,19 @@ u32_t sys_arch_sem_wait(sys_sem_t *sem, u32_t timeout)
     if ((sem == RT_NULL) || (*sem == SYS_SEM_NULL)) return 0;
     to = (timeout == 0) ? RT_WAITING_FOREVER : (rt_int32_t)timeout; /* 1ms=1tick */
 
-    ret = rt_sem_take((rt_sem_t)*sem, to);
-    /* v110：API_CALL 完成信号观测（netifapi 的 set_up/dhcpc 都走
-     * tcpip_api_call → post + sem_signal；nm 等这个 sem——若永不 signalled
-     * 则 connect_handle 停在那）。 */
+    /* v122：入口观测（v110 的打印挂在返回后——挂起中永远看不到！） */
     {
         extern volatile unsigned int g_dbg_mask;
-        static unsigned int sc = 0;
-        if ((g_dbg_mask & 0x4) && ((++sc & 0x0F) == 1))
-            rt_kprintf("[sys] sem_wait %s #%u to=%d\n",
-                       (ret == RT_EOK) ? "OK" : "TO", sc, (int)to);
+        if (g_dbg_mask & 0x4)
+            rt_kprintf("[sys] sem_wait ENTER sem=%p val=%p to=%d\n",
+                       (void *)sem, sem ? (void *)*sem : RT_NULL, (int)to);
+    }
+    ret = rt_sem_take((rt_sem_t)*sem, to);
+    {
+        extern volatile unsigned int g_dbg_mask;
+        if (g_dbg_mask & 0x4)
+            rt_kprintf("[sys] sem_wait EXIT sem=%p ret=%d\n",
+                       (void *)sem, (int)ret);
     }
     return (ret == RT_EOK) ? 0 : SYS_ARCH_TIMEOUT;
 }
