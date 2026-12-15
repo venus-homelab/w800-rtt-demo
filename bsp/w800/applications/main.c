@@ -458,16 +458,11 @@ static void ota_cmd_exec(const char *line)
                 g_dbg_mask = 0;
                 bt_str("\r\n[dbg] ALL OFF\r\n");
             } else if (line_is(a, "log")) {
-                extern int wm_log_set_level(int level);
-                if (g_dbg_mask & 0x1) {
-                    g_dbg_mask &= ~0x1u;
-                    wm_log_set_level(3);
-                    bt_str("\r\n[dbg] sdk log -> INFO\r\n");
-                } else {
-                    g_dbg_mask |= 0x1u;
-                    wm_log_set_level(4);
-                    bt_str("\r\n[dbg] sdk log -> DEBUG\r\n");
-                }
+                /* v136：SDK DEBUG 级禁用——两次实锤（v115/v135）日志洪水
+                 * 拖死系统触发 WDT 复位。看协议细节走 ctrl_iface（tcp 探测
+                 * 同款思路），不走日志洪水。 */
+                bt_str("\r\n[dbg] sdk log DEBUG DISABLED (flood risk)\r\n");
+                bt_str("[dbg] use ctrl_iface probe instead\r\n");
             } else if (line_is(a, "sys")) {
                 g_dbg_mask ^= 0x6;   /* bit1|bit2 一起切 */
                 bt_str("\r\n[dbg] sys obs ");
