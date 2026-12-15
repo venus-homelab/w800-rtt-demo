@@ -403,6 +403,41 @@ static void ota_cmd_exec(const char *line)
                 bt_str("\r\n");
             }
         }
+    } else if (line_is(line, "tcp")) {
+        /* v134：TCP 连通性探测（判跨网段路由）——tcp <ip> <port> */
+        {
+            extern int socket(int, int, int);
+            extern int connect(int, const void *, unsigned int);
+            extern int close(int);   /* RTT/Newlib: 走 lwip 的 close 别名 */
+            char *a = (char *)line + 3;
+            while (*a == ' ') a++;
+            char ip[24]; int port = 1883, k = 0;
+            while (*a && *a != ' ' && k < 23) ip[k++] = *a++;
+            ip[k] = 0;
+            while (*a == ' ') a++;
+            if (*a >= '0' && *a <= '9') { port = 0; while (*a >= '0' && *a <= '9') port = port*10 + (*a++ - '0'); }
+            unsigned char seg[4]; int si = 0; unsigned cur = 0;
+            for (const char *q = ip; ; q++) {
+                if (*q >= '0' && *q <= '9') cur = cur*10 + (*q - '0');
+                if (*q == '.' || *q == 0) { seg[si++] = (unsigned char)cur; cur = 0; if (si == 4 || *q == 0) break; }
+            }
+            unsigned int ipaddr = ((unsigned)seg[0]) | ((unsigned)seg[1] << 8) | ((unsigned)seg[2] << 16) | ((unsigned)seg[3] << 24);
+            bt_str("\r\n[tcp] connect ");
+            bt_str(ip); bt_str(":"); bt_num((unsigned)port); bt_str(" ...\r\n");
+            int fd = socket(2, 1, 0);
+            if (fd < 0) { bt_str("[tcp] socket FAIL\r\n"); }
+            else {
+                unsigned char sa[16]; rt_memset(sa, 0, sizeof(sa));
+                sa[1] = 2;
+                sa[2] = (unsigned char)(port >> 8); sa[3] = (unsigned char)(port & 0xFF);
+                sa[4] = (unsigned char)(ipaddr & 0xFF); sa[5] = (unsigned char)((ipaddr >> 8) & 0xFF);
+                sa[6] = (unsigned char)((ipaddr >> 16) & 0xFF); sa[7] = (unsigned char)((ipaddr >> 24) & 0xFF);
+                int r = connect(fd, sa, 16);
+                if (r == 0) bt_str("[tcp] CONNECTED\r\n");
+                else { bt_str("[tcp] connect FAIL r="); bt_num((unsigned)(-r)); bt_str("\r\n"); }
+                close(fd);
+            }
+        }
     } else if (line_is(line, "dbg")) {
         /* v118：调试打印动态开关（不再为看日志重编重烧）。
          * 用法：dbg status / dbg log (SDK日志DEBUG级) / dbg sys (fetch明细+sem观测)
