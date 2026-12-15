@@ -47,16 +47,31 @@ int __wrap_wpa_sm_rx_eapol(void *sm, const unsigned char *src_addr,
                           const unsigned char *buf, unsigned int len)
 {
     int r, i;
-    char hex[49];
-    for (i = 0; i < 16 && (unsigned)i < len; i++) {
+    char hex[80];
+    for (i = 0; i < 32 && (unsigned)i < len; i++) {
         static const char hc[] = "0123456789abcdef";
         hex[i * 3] = hc[buf[i] >> 4];
         hex[i * 3 + 1] = hc[buf[i] & 0xf];
         hex[i * 3 + 2] = ' ';
     }
     hex[(i ? i : 1) * 3 - 1] = 0;
-    rt_kprintf("[eh] sm_rx_eapol t=%usm=%p len=%u: %s\r\n",
-               (unsigned)rt_tick_get(), sm, (unsigned)len, hex);
+    rt_kprintf("[eh] sm_rx_eapol t=%u sm=%p len=%u src=%02x%02x%02x%02x%02x%02x: %s\r\n",
+               (unsigned)rt_tick_get(), sm, (unsigned)len,
+               src_addr ? src_addr[0] : 0, src_addr ? src_addr[1] : 0,
+               src_addr ? src_addr[2] : 0, src_addr ? src_addr[3] : 0,
+               src_addr ? src_addr[4] : 0, src_addr ? src_addr[5] : 0, hex);
+    /* key data 前 32 字节（PMKID 通常在此：RSN IE 之后） */
+    if (len > 97) {
+        char kh[80];
+        unsigned int i2;
+        static const char hc2[] = "0123456789abcdef";
+        for (i2 = 0; i2 < 32 && 97 + i2 < len; i2++) {
+            kh[i2 * 2] = hc2[buf[97 + i2] >> 4];
+            kh[i2 * 2 + 1] = hc2[buf[97 + i2] & 0xf];
+        }
+        kh[i2 * 2] = 0;
+        rt_kprintf("[eh] keydata %s\r\n", kh);
+    }
     r = __real_wpa_sm_rx_eapol(sm, src_addr, buf, len);
     rt_kprintf("[eh] sm_rx_eapol ret=%d\r\n", r);
     return r;
