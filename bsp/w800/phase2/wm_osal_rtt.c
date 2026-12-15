@@ -616,6 +616,12 @@ wm_os_status_t wm_os_internal_sem_delete(wm_os_sem_t sem)
             smk_sem_gy[smk_sem_gy_n].t_del = rt_tick_get();
             smk_sem_gy_n++;
             rt_hw_interrupt_enable(lv);
+            {
+                extern volatile unsigned int g_dbg_mask;
+                if (g_dbg_mask & 0x8)
+                    rt_kprintf("[semgy] del sem=%p caller=%p\n",
+                               (void *)sem, __builtin_return_address(0));
+            }
             return WM_OS_SUCCESS;   /* 假装删了，5s 后 idle 真删 */
         }
         rt_hw_interrupt_enable(lv);
