@@ -157,10 +157,15 @@ void __assert_fail(const char *file, int line, const char *func, const char *fai
         if (rt_thread_self()) rt_thread_suspend(rt_thread_self());
         return;
     }
-    /* G-11→G-10b（2026-12-11 20:30）：assert 旁路 return 会让坏状态继续传播
-     * 把整个系统拖死（ota 线程也死，H 计划窗口没了）。改回死循环：
-     * 只死当前装配线程，ota shell 保持活着 = H 计划（ota 线程直发 scan
-     * 唤醒 MAC 事件链）的执行窗口。G-11 实证：return 比 loop 更糟。 */
+    /* G-11→v124：死循环会让【当前线程】永久占据（tcpip 死在 do_memp_free_pool
+     * 断言 → nm 的 API_CALL 永等 → IP 层不通，v124 实锤）。
+     * 改为【挂起当前线程】——坏路径停住、调度器跳过它、其余线程继续。
+     * （ISR 语境不能 suspend：停机等狗。） */
+    (void)file;
+    if (rt_thread_self()) {
+        rt_thread_suspend(rt_thread_self());
+        rt_schedule();
+    }
     for (;;) { ; }
 }
 
