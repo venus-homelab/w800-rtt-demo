@@ -98,3 +98,13 @@
   2. 或查 libwpa 的 ctrl iface 入口时序（wpa_ctrl 挂起点）
   3. mqtt -5001 与 wpa 挂死可能同根：SDK 库内线程同步原语
      （sem/mutex）在我们的垫片语义下有缺陷——重审 sys_arch_rtt.c
+
+### WPA2 reason 15 判定修正（2026-12-15）
+- 实测时间线：start connecting → 1.9s → reason 15，【无 connected 事件】
+- 开放网络同期 2s 内 connected ✓（关联层本身健康）
+- 判定修正：WPA2 的 reason 15 = auth/assoc 阶段失败（非 4-way 超时——
+  4-way 需要先关联成功，而 connected 事件从未出现）
+- 嫌疑方向：RSN IE（WPA2 信息元素）协商失败、加密能力集不被 AP 接受、
+  或 wpa_supplicant 的 assoc 请求参数问题
+- 下一步：抓 wpa_supplicant 的 mlme 状态（无 ctrl iface 可用——
+  ctrl 全局仅 AP 侧初始化）；或对比官方 SDK 例程的 assoc 参数
