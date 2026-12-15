@@ -629,9 +629,21 @@ static int assembled = 0;
 unsigned int g_conn_t0 = 0;   /* G-20：connect 窗口起点（g8watch 120s 上限巡检用） */
 int smk_is_assembled(void) { return assembled; }
 
+/* v158：连接凭据全局化——eapol_hook 的 PMK 强制替换实验要用 */
+char g_conn_ssid[33];
+char g_conn_pwd[65];
+
 void smoke_entry(const char *ssid, const char *pwd)
 {
     void *rcc;
+
+    if (ssid && pwd) {
+        unsigned int i;
+        for (i = 0; i < 32 && ssid[i]; i++) g_conn_ssid[i] = ssid[i];
+        g_conn_ssid[i] = 0;
+        for (i = 0; i < 64 && pwd[i]; i++) g_conn_pwd[i] = pwd[i];
+        g_conn_pwd[i] = 0;
+    }
 
     /* G-18：装配链全程跑在本线程——入口续一次心跳；装配 G-16/17 实证
      * 2-3s 完成，30s 窗口充裕。connect 同步等待挂死则由 WDT 30s 救援。 */
