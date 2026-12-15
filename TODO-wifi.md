@@ -177,3 +177,12 @@
   但也许 SDK 内部路径有副作用）
 - 下轮：去掉 wpa STATUS 采集（v138 加的），纯观测窗裸跑，
   看能否活过 30s 打出快照。
+
+### 2026-12-17 下午：X 风暴根因确认 + 部分修复
+- v141b/c：deinit/rcc失败路径 free(静态单例指针) 清除（hash+cryp 4 处）
+- v141d：reason 15 → state=3 检测 → 立即 stop_wifi_station
+- 实测：立即 stop 后无 X 风暴、设备存活、【堆快照首次打出】
+  （free=77880 allocs=583 frees=510）
+- 但 X 仍偶发（多轮连续重试时 1 次）——说明除 hash/cryp 外还有
+  free 静态/坏指针的路径，或 ext_callback 自环残留影响
+- 堆快照多轮对比被 X 打断（X 后设备死）——下轮单步采样
