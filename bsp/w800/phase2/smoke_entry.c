@@ -213,6 +213,9 @@ static void conn_thread_entry(void *param)
         /* v141c：观测窗内【每秒查 state，一旦 DISCONNECTED(3) 立即 stop】——
          * reason 15 → state=3 → nm 的 disconnect_handle 会走 deinit 链
          * （free 毒源已清但 X 仍现）→ 立即 stop 阻止重连+减少暴露。 */
+        /* v145：每秒查 state + 发 wpa PING（踢 eloop，G-53/r23-r24：
+         * MAC ISR 事件无法唤醒 select 中的 eloop → auth 事件积压）。
+         * DISCONNECTED(3) 时立即 stop 阻止重连。 */
         for (i = 0; i < 30; i++) {
             int st_now = wm_nm_get_wifi_station_state();
             if (st_now == 3) {
@@ -221,6 +224,10 @@ static void conn_thread_entry(void *param)
                 rt_kprintf("[conn] DISCONNECTED detected t=%ds, stop ret=%d\n", i, dr);
                 break;
             }
+            extern int send_to_wpa_supplicant_ctrl_iface(int type, const char *cmd, void *extra);
+            int wr = send_to_wpa_supplicant_ctrl_iface(1, "PING", RT_NULL);
+            if (i % 10 == 0)
+                rt_kprintf("[conn] t=%ds state=%d PING=%d\n", i, st_now, wr);
             rt_thread_mdelay(1000);
         }
         {
