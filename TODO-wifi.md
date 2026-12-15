@@ -203,3 +203,22 @@
   消息进了队列但 nm 主循环不再 recv（或 recv 后 break 出循环）。
 - 【下轮方向】：检查 wm_nm_wifi_task 主循环在 stop 后的行为
   （WM_NM_EXIT 状态？s_nm_wifi.sta_state 被 stop 置 EXIT？）
+
+### 2026-12-17 深夜续：SDK 线程集体消失的规律
+- 多次复现：连接尝试若干轮后，wm_nm/tcpip/macsw/wpa/event 线程
+  全部消失（th 只剩 ota/led/main），设备命令通道仍活着（ver 应答）。
+- 线程"消失"= 对象从线程链表摘除 = task_del/defunct 回收完成。
+- 嫌疑收敛：nm 的 connect_handle → wm_wifi_init 内部 → SDK 某处
+  调 task_del_ex(NULL,...)（wm_nm_wifi_task 末尾实锤有
+  wm_os_internal_task_del(NULL)！——wm_nm_wifi.c 尾部
+  'wm_log_warn("exit net manager task"); wm_os_internal_task_del(NULL);'）
+- 【wm_nm_wifi_task 的退出条件】：观测窗/重连中某分支走到 task 末尾
+  → while(1) 被跳出？不可能——除非队列 receive 返回非 SUCCESS 且
+  continue 后……循环是 while(1)，唯一出口是【循环外的代码】——
+  即函数尾部的 task_del(NULL) = 自删！
+- 【推断】queue_receive 返回 WM_OS_FAIL（v146b 双重修复后仍有一次
+  FAIL 路径）→ wm_log_warn → continue…… 不对，continue 不退出。
+  【真退出条件】：handle_msg 的 assert(msg != NULL) —— assert 走
+  sdk_shim → wm_nm_lwip 放行分支 suspend？suspend 不退出。
+  【待查】：nm 线程为何消失（self-delete 路径）。
+- tmr 命令的 t53 定时器实测 100 tick 精确触发（v61）——定时器好。
