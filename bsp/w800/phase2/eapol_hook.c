@@ -199,29 +199,29 @@ extern int pbkdf2_sha1(const char *passphrase, const unsigned char *ssid,
 extern char g_conn_ssid[];
 extern char g_conn_pwd[];
 
-/* v158 实验开关：1 = 用 wifi 命令凭据重算并强制注入 PMK */
-int g_force_pmk = 1;
+/* v158/v159 实验开关：1 = 强制注入预算好的 PMK（见 smoke_entry 预算点） */
+int g_force_pmk = 0;
+unsigned char g_forced_pmk[32];
 
 void __wrap_wpa_sm_set_pmk(void *sm, const unsigned char *pmk, unsigned int pmk_len)
 {
-    static unsigned char fixed[32];
     unsigned char forced = 0;
     char hex[80];
+    char hex2[80];
     unsigned int i;
     static const char hc[] = "0123456789abcdef";
 
-    if (g_force_pmk && g_conn_ssid[0] && g_conn_pwd[0]) {
-        /* 用（已验证正确的）固件 pbkdf2_sha1 按 shell 传入凭据重算 PMK。
-         * 若注入的是这个值，握手就成了 ⇒ 证明所有其他环节没问题、
-         * 唯一的 bug 就是 PMK 没能正确送达 SM。 */
-        unsigned int sl = 0;
-        while (g_conn_ssid[sl] && sl < 32) sl++;
-        if (pbkdf2_sha1(g_conn_pwd, (const unsigned char *)g_conn_ssid, sl,
-                        4096, fixed, 32) == 0) {
-            pmk = fixed;
-            pmk_len = 32;
-            forced = 1;
+    if (g_force_pmk) {
+        /* memcpy 零成本（PBKDF2 已在连接前预算完——v158 在热点里算
+         * 被 WDT 咬死的教训）。 */
+        for (i = 0; i < 32; i++) {
+            hex2[i * 2] = hc[pmk[i] >> 4];
+            hex2[i * 2 + 1] = hc[pmk[i] & 0xf];
         }
+        hex2[64] = 0;
+        pmk = g_forced_pmk;
+        pmk_len = 32;
+        forced = 1;
     }
 
     for (i = 0; i < 32 && (unsigned)i < pmk_len; i++) {
@@ -229,9 +229,10 @@ void __wrap_wpa_sm_set_pmk(void *sm, const unsigned char *pmk, unsigned int pmk_
         hex[i * 2 + 1] = hc[pmk[i] & 0xf];
     }
     hex[i * 2] = 0;
-    rt_kprintf("[eh] set_pmk sm=%p len=%u %s pmk=%s\r\n", sm,
-               (unsigned)pmk_len, forced ? "FORCED" : "as-is",
-               __builtin_return_address(0), hex);
+    if (forced)
+        rt_kprintf("[eh] set_pmk %s was=%s now=%s\r\n", "FORCED", hex2, hex);
+    else
+        rt_kprintf("[eh] set_pmk as-is pmk=%s\r\n", hex);
     __real_wpa_sm_set_pmk(sm, pmk, pmk_len);
 }
 

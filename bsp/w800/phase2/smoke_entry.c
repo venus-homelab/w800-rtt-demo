@@ -644,6 +644,31 @@ void smoke_entry(const char *ssid, const char *pwd)
         for (i = 0; i < 64 && pwd[i]; i++) g_conn_pwd[i] = pwd[i];
         g_conn_pwd[i] = 0;
     }
+    /* v159：PMK 在连接前预算一次（绝不能放进 set_pmk 热点——PBKDF2 单次
+     * 约 2 秒 CPU，连接风暴期每轮都跑必然咬看门狗，v158 实测 WDT 复位）。
+     * 全局供 eapol_hook 的 set_pmk 强制注入用（memcpy 零成本）。 */
+    if (g_conn_ssid[0] && g_conn_pwd[0]) {
+        extern int pbkdf2_sha1(const char *passphrase, const unsigned char *ssid,
+                               unsigned int ssid_len, int iterations,
+                               unsigned char *buf, unsigned int buflen);
+        extern unsigned char g_forced_pmk[];
+        extern int g_force_pmk;
+        unsigned int sl = 0;
+        unsigned int k;
+        char hx[80];
+        static const char *hc = "0123456789abcdef";
+        while (g_conn_ssid[sl] && sl < 32) sl++;
+        if (pbkdf2_sha1(g_conn_pwd, (const unsigned char *)g_conn_ssid, sl,
+                        4096, g_forced_pmk, 32) == 0) {
+            g_force_pmk = 1;
+            for (k = 0; k < 32; k++) {
+                hx[k * 2] = hc[g_forced_pmk[k] >> 4];
+                hx[k * 2 + 1] = hc[g_forced_pmk[k] & 0xf];
+            }
+            hx[64] = 0;
+            rt_kprintf("[pmk] precomputed ssid=%s pmk=%s\r\n", g_conn_ssid, hx);
+        }
+    }
 
     /* G-18：装配链全程跑在本线程——入口续一次心跳；装配 G-16/17 实证
      * 2-3s 完成，30s 窗口充裕。connect 同步等待挂死则由 WDT 30s 救援。 */
