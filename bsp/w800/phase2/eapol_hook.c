@@ -19,6 +19,7 @@
 #include <stdint.h>
 
 extern int rt_kprintf(const char *fmt, ...);
+extern unsigned int rt_tick_get(void);
 
 /* ============ 1. 注册点 ============ */
 extern void __real_wm_wifi_drv_sta_eapol_event_cb_register(void *cb, void *arg);
@@ -54,7 +55,8 @@ int __wrap_wpa_sm_rx_eapol(void *sm, const unsigned char *src_addr,
         hex[i * 3 + 2] = ' ';
     }
     hex[(i ? i : 1) * 3 - 1] = 0;
-    rt_kprintf("[eh] sm_rx_eapol sm=%p len=%u: %s\r\n", sm, (unsigned)len, hex);
+    rt_kprintf("[eh] sm_rx_eapol t=%usm=%p len=%u: %s\r\n",
+               (unsigned)rt_tick_get(), sm, (unsigned)len, hex);
     r = __real_wpa_sm_rx_eapol(sm, src_addr, buf, len);
     rt_kprintf("[eh] sm_rx_eapol ret=%d\r\n", r);
     return r;
@@ -166,8 +168,14 @@ int __wrap_l2_packet_send(void *l2, const unsigned char *dst, unsigned int proto
                          const unsigned char *buf, unsigned int len)
 {
     int r;
-    rt_kprintf("[eh] l2_send l2=%p proto=%04x len=%u type=%02x\r\n",
-               l2, proto, (unsigned)len, (len > 5) ? buf[5] : 0);
+    rt_kprintf("[eh] l2_send t=%u l2=%p proto=%04x len=%u type=%02x replay=%02x%02x%02x%02x%02x%02x%02x%02x mic=%02x\r\n",
+               (unsigned)rt_tick_get(), l2, proto, (unsigned)len,
+               (len > 5) ? buf[5] : 0,
+               (len > 9) ? buf[9] : 0, (len > 10) ? buf[10] : 0,
+               (len > 11) ? buf[11] : 0, (len > 12) ? buf[12] : 0,
+               (len > 13) ? buf[13] : 0, (len > 14) ? buf[14] : 0,
+               (len > 15) ? buf[15] : 0, (len > 16) ? buf[16] : 0,
+               (len > 93) ? buf[93] : 0);
     r = __real_l2_packet_send(l2, dst, proto, buf, len);
     rt_kprintf("[eh] l2_send ret=%d\r\n", r);
     return r;
