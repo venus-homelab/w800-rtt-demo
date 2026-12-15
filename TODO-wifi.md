@@ -84,3 +84,17 @@
 ### WPA2 reason 15（当前进行中）
 - 热点已切 WPA2（SSIDA/XXXXXXXX），开始排查
 - 假设：v131 修复后（tcpip 不再死循环），4-way 握手 EAPOL 能否走通
+
+### WPA2 reason 15 排查进展（2026-12-15 下午）
+- v136 固件上 reason 15 稳定复现，nm 状态机健康（正常重试循环）
+- DEBUG 日志路线禁用确认（两次洪水拖死 WDT 教训）
+- wpa ctrl iface 探测（v137 `wpa PING/STATUS`）：**调用后设备必静默**
+  ——send_to_wpa_supplicant_ctrl_iface 在某些时机调用挂死
+- 【与 mqtt 静默同源猜测】：SDK 库函数（wpa ctrl / mqtt）在特定状态
+  调用会挂死——共同点：都涉及库内线程同步/信号量
+- 下轮方向：
+  1. 不再从外部探测 wpa/mqtt，改为【固件内 conn 线程顺路采集】
+     （conn 线程已在 SDK 上下文里，安全）
+  2. 或查 libwpa 的 ctrl iface 入口时序（wpa_ctrl 挂起点）
+  3. mqtt -5001 与 wpa 挂死可能同根：SDK 库内线程同步原语
+     （sem/mutex）在我们的垫片语义下有缺陷——重审 sys_arch_rtt.c
