@@ -210,11 +210,11 @@ static void conn_thread_entry(void *param)
          * 窗后查一次（此时 nm 应已空闲）。
          * v138：窗内顺路采集 wpa ctrl STATUS（SDK 上下文安全，外部探测
          * 会挂死——v137 现场教训）。结果存全局缓冲，th/ver 命令读取。 */
+        /* v139：只采 t=3/10 两个时点；WPA2 失败确认后立即退出并主动断开
+         * （重试循环有累积性死亡问题——v139 实验目标就是隔离单次失败） */
         for (i = 0; i < 30; i++) {
-            if (i == 3 || i == 10 || i == 20) {   /* 关联/握手/超时三个时点 */
+            if (i == 3 || i == 10) {
                 extern int send_to_wpa_supplicant_ctrl_iface(int type, const char *cmd, void *extra);
-                /* ctrl iface 响应走 SDK 日志通道（wm_log）——INFO 级可见，
-                 * 这里只触发采集；捕获靠日志（DEBUG 禁用下不污染） */
                 int wr = send_to_wpa_supplicant_ctrl_iface(1, "STATUS", RT_NULL);
                 rt_kprintf("[conn] wpa STATUS t=%ds ret=%d\n", i, wr);
             }
@@ -223,6 +223,12 @@ static void conn_thread_entry(void *param)
         {
             int st = wm_nm_get_wifi_station_state();
             rt_kprintf("[conn] state after 30s = %d (0=init 2=CONNECTED 4=GOT_IP)\n", st);
+            /* v139：未 GOT_IP 则主动断开（阻止重连循环的累积性死亡） */
+            if (st != 4) {
+                extern int wm_nm_stop_wifi_station(void);
+                int dr = wm_nm_stop_wifi_station();
+                rt_kprintf("[conn] stop_wifi_station ret=%d (stop retry loop)\n", dr);
+            }
         }
         smk_led_blink(3);
     }
