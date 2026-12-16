@@ -145,6 +145,10 @@ void sys_sem_set_invalid(sys_sem_t *sem)
 
 /* ---------- 邮箱 ---------- */
 static int smk_mbox_new_cnt = 0;
+/* v184：mbox 非法消息计数（dbg status 可查） */
+volatile unsigned int g_bad_mbox_msg = 0;
+volatile unsigned int g_bad_mbox_drop = 0;
+
 err_t sys_mbox_new(sys_mbox_t *mbox, int size)
 {
     rt_mq_t q;
@@ -284,6 +288,30 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
     /* v107：消费方验证——成功取到消息时打计数+最新 msg（限频 1/16 次），
      * 判 tcpip 线程是否真的在消费 netifapi 消息（lwip_netif_init 未执行
      * 的下一环排查）。 */
+    /* v184：tcpip mbox 非法消息拦截（AP 连线 L253 断言实锤：tcpip_thread
+     * 收到 type 越界消息 → LWIP_ASSERT → 崩）。合法区间 1..7
+     * (API/API_CALL/INPKT/TIMEOUT/UNTIMEOUT/CALLBACK/CALLBACK_STATIC)。
+     * 非法: dump 4 字(type 值本身就是罪证) + 丢弃本条,让 tcpip 线程
+     * 空转下一轮而非撞断言。type 若恒为 8(EXIT 未编译)/随机值,
+     * 分别指向"deinit 竞态"和"msg 结构体被踩"。 */
+    {
+        extern void bt_str(const char *s);
+        extern void bt_hex(unsigned int v);
+        unsigned int *mw = (unsigned int *)*msg;
+        unsigned int ty = mw ? mw[0] : 0xFFFFFFFFu;
+        g_bad_mbox_msg++;
+        if (mw && (ty == 0 || ty > 7)) {
+            g_bad_mbox_drop++;
+            bt_str("[mb!] bad type="); bt_hex(ty);
+            bt_str(" m0="); bt_hex(mw[0]);
+            bt_str(" m1="); bt_hex(mw[1]);
+            bt_str(" m2="); bt_hex(mw[2]);
+            bt_str(" m3="); bt_hex(mw[3]);
+            bt_str("\r\n");
+            *msg = RT_NULL;
+            return SYS_ARCH_TIMEOUT;   /* 丢弃：本轮不交给 tcpip_thread */
+        }
+    }
     {
         /* v108v2：按 tcpip_msg 真实布局解消息（tcpip.c：type 在首字段，
          * msg 联合体紧随）。type: 1=API 2=API_CALL 3=INPKT 4=TIMEOUT...
