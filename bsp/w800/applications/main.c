@@ -837,9 +837,23 @@ static void ota_entry(void *param)
 
     while (1) {
         g_hb_ota = 1;                   /* G-18：命令通道心跳（10ms 节拍） */
-        if (!bt_getc_timeout(&c, 20000)) {   /* ~0.5ms 安全轮询 */
-            beats++;
-            if (beats == 1) {
+        /* v167：RX FIFO 抽干。原实现每轮只读 1 字节就 mdelay(10)——
+         * 收包速率被限到 ~100B/s，而主机以 115200 波特率灌入
+         * （~1150B/s）⇒ 16 字节 FIFO 溢出丢字节 ⇒ 命令被随机撕碎
+         * （2026-12-16 实测：发 35 字节命令设备只回显 17 字节、
+         * 换行被丢 ⇒ 命令根本不执行 + 一切"静默"现象的根源）。
+         * 现在每轮把 FIFO 抽干（有数据时节流 1ms，无数据 10ms），
+         *  sustained 速率足够 115200 全双工命令输入。 */
+        {
+            int drained = 0;
+            while (drained < 8) {
+                uint8_t cc;
+                c = 0;
+                if (!bt_getc_timeout(&cc, 20000)) {
+                    if (drained == 0) {
+                        /* 本轮无数据：原 idle 路径（smoke 打印/节流） */
+                        beats++;
+                        if (beats == 1) {
                 bt_mark('t');               /* 第一圈轮询路径走通 */
                 /* smoke：mdelay 前后 + rt_kprintf（线程上下文全验证） */
                 bt_mark('m');
@@ -860,9 +874,13 @@ static void ota_entry(void *param)
             if ((beats % 100) == 0) {
                 bt_mark('N');               /* 2026-12-10 A/B：纯 mark 去 fifo_snapshot */
             }
-            rt_thread_mdelay(10);           /* 轮询节拍 + 让出 CPU */
-            continue;
-        }
+                        rt_thread_mdelay(10);       /* 轮询节拍 + 让出 CPU */
+                        continue;
+                    }
+                    break;                          /* 抽干完成 */
+                }
+                c = cc;
+                drained++;
 
         bt_mark('r');                       /* 收到字节 */
         bt_hex(c);
@@ -882,6 +900,9 @@ static void ota_entry(void *param)
             cmd_line[cmd_pos++] = (char)c;
         } else {
             cmd_pos = 0;
+        }
+            }
+            if (drained >= 8) rt_thread_mdelay(1);   /* v167：还有数据，快点回来 */
         }
     }
 }
