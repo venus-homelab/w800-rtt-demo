@@ -119,6 +119,20 @@ void bt_mark(char c)
             bt_putc(' '); bt_putc('a'); bt_putc('=');
             bt_hex(g_tick_iabr);              /* 活动 */
             bt_putc('\r'); bt_putc('\n');
+            /* v180: X 栈回溯——sp 处栈字=崩溃线程调用链的返回地址候选，
+             * 落在 flash 代码区(0x0800xxxx)的用 rtthread.map 反查即得函数名。
+             * v34 铁律：只用 bt_putc/bt_hex（故障栈上新函数调用=再异常）。 */
+            {
+                unsigned int *q = (unsigned int *)sp;
+                int bi;
+                for (bi = 0; bi < 12; bi++) {
+                    bt_putc('\r'); bt_putc('\n');
+                    bt_putc('b'); bt_putc('0' + (bi % 10));
+                    bt_putc('=');
+                    bt_hex(q[bi]);
+                }
+                bt_putc('\r'); bt_putc('\n');
+            }
         }
     }
 }
