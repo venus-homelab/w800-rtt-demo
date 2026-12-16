@@ -182,3 +182,29 @@
 - **EX_LIBS 里除 libmqtt 外全部是 WiFi 必需**（链接器用 undefined reference 投票）。
 - 瘦身主线已到头；下一步空间优化方向：flash 分区（LittleFS/下载盘）或代码段 GC，
   不是 SDK 库了。
+
+---
+
+## WDT 抓取失败复盘（2026-12-16  stress2 轮，v174 看守失效）
+
+### 事实
+- 用户亲眼看到 WDT 复位；v174 看守（判据=ota 循环 25s 无节拍）**没打出 [wdt!]**。
+- 同一轮 `wifi info`/`th` 全部 0 回显 → 命令通道当时也死了。
+- 之后 `ver` 探测 10 次才活（设备死透后自愈中）。
+
+### 推论
+- ota 线程不是"被埋 25s"（否则 v174 会打）——**是心跳/tick 机制整体停摆**：
+  ① tick ISR 被长关中断临界区/ISR 风暴挡在门外（v165 修过断言风暴但关中断
+     路径可能仍在）；或 ② 喂狗函数 wdt_feed_full 自身卡住。
+- 看守线程和 ota 同源受害，判据失效。
+
+### v175 方案（下次动手）
+1. 判据改**独立于 sick 系统的时钟**：在 tick ISR 里统计"距上次
+   wdt_feed_full 的 tick 数"，>20s 只置 `g_wdt_pending` 标志（ISR 里零打印
+   ——v20 教训），看守线程见标志立刻打现场 + sp 快照。
+2. 若连 tick ISR 都不跑（临界区关死），pending 也不会置——那就只能
+   WDT 复位后从启动早期 dump 里找（boot_trace 已有 [SG] 栈帧，与 X 风暴
+   现场对比，TODO 方向4）。
+3. 兜底：把 wdt_feed_full 的调用点在 ISR 里做得极小（已是），并给
+   wm_osal_rtt.c 的 set_critical 路径加"关中断最长时长"计数（tick ISR
+   采样，超 1s 报警）——直接量化"临界区关死"假设。
