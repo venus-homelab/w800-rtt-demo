@@ -351,6 +351,16 @@ wm_os_status_t wm_os_internal_task_create(wm_os_task_t *task, const char *name,
         if (name && name[0]=='w' && name[1]=='p' && name[2]=='a' &&
             name[3]=='_' && name[4]=='s')
             alloc_stk = 24576u;
+        /* v185：tcpip_thread 同款翻倍试验（4096→16384→取 24576）。实锤链：
+         * AP 连上拿 IP 之后必崩（L253 invalid message / L365 memp misaligned，
+         * 都在 tcpip 线程）——两个断言共同的根因解释是 lwIP 池内存被踩。
+         * AP 流量（ARP/广播/DHCP/pbuf 链）远大于手机热点，tcpip 深调用把栈
+         * 踩进相邻堆区（memp 池在堆上）→ 指针错乱 → 两断言同源。
+         * ls -l 会看到 RT_NAME_MAX=12 的 tcpip_thread 截断提示，名字前 6 字符
+         * 前缀 "tcpip_" 足够识别。 */
+        if (name && name[0]=='t' && name[1]=='c' && name[2]=='p' &&
+            name[3]=='i' && name[4]=='p')
+            alloc_stk = 24576u;
         stk_size = alloc_stk;
     }
     /* 2026-12-11: wm prio 越大越高(0-15)，RTT 越小越高(0-31)。
