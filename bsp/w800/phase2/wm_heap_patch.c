@@ -135,6 +135,13 @@ static void *heap_alloc(wm_memory_layout_t *memory, size_t wanted_size, wm_heap_
     vTaskSuspendAll();
 #endif
 
+    if (memory->heap.end == NULL) {
+        /* v176-dbg：定位“堆未初始化就分配”的调用方 */
+        void *ra = __builtin_return_address(0);
+        void *ra2 = __builtin_return_address(1);
+        wm_printf_direct("[heap!] layout %s heap.end=NULL caller=%p/%p\r\n",
+                         memory->mem_name ? memory->mem_name : "?", ra, ra2);
+    }
     HEAP_ASSERT(memory->heap.end != NULL);
 
     if ((wanted_size & memory->heap.block_allocated_bit) == 0) {
