@@ -20,6 +20,13 @@
                               * 以前用 {char*,char*} 指针对充配置结构，set_config 必失败） */
 #include <stdlib.h>   /* srand（原缺声明） */
 
+/* v166：bt_* 裸 UART 通道（boot_trace.c）——探针打印走它（不经 console 锁） */
+extern void bt_str(const char *s);
+extern void bt_putc(char c);
+extern void bt_mark(char c);
+extern void bt_hex(unsigned int v);
+extern void bt_num(unsigned int v);
+
 /* 定义在 wm_osal_rtt.c（G-53 sem 释放者登记取证表），此处只是前向声明 */
 extern unsigned smk_sem_tab_relcnt(int i, void **rel_caller);
 
@@ -1159,7 +1166,12 @@ extern int   wm_drv_thermal_sensor_read_temperature(void *dev, int *temp);
  * 不写死任何地址/凭据进仓库。 */
 char g_broker_uri[128];
 
-void mqtt_probe(void)
+/* v166：探针搬到一次性线程（同 G-46 连接架构）——实测 blob 的
+ * wm_mqtt_client_connect 在 TCP 建连成功后【无超时死等 CONNACK】
+ * （192.168.31.6 broker 回程不通的场），把 ota 线程（命令通道+心跳源）
+ * 堵死 → 命令全静默 + WDT 30s 咬。独立线程 + bt_* 裸通道后：
+ * 命令立即返回、现场随时可 th 观测、复位不再连坐。 */
+static void mqtt_probe_impl(void)
 {
     /* uri 首字段对齐 wm_mqtt_client_config_t */
     struct {
@@ -1185,15 +1197,15 @@ void mqtt_probe(void)
     cfg.keep_alive   = 60;
     cfg.clean_session = 1;
 
-    rt_kprintf("\r\n[MQTT] init...\n");
+    bt_str("\r\n[MQTT] init...\r\n"); bt_mark('D');
     void *h = wm_mqtt_client_init(&cfg);
-    rt_kprintf("\r\n[MQTT] init ret=%p\n", h);
+    { bt_str("\r\n[MQTT] init ret="); bt_hex((unsigned int)(rt_uintptr_t)h); bt_str("\r\n"); }
     if (!h) return;
 
-    rt_kprintf("\r\n[MQTT] connecting...\n");
+    bt_str("\r\n[MQTT] connecting (无超时场危险区)...\r\n"); bt_mark('E');
     int r = wm_mqtt_client_connect(h);
-    rt_kprintf("\r\n[MQTT] connect ret=%d\n", r);
-    if (r != 0) { rt_kprintf("\r\n[MQTT] *** connect FAIL ***\n"); return; }
+    bt_str("\r\n[MQTT] connect ret="); bt_num((unsigned)r); bt_str("\r\n"); bt_mark('F');
+    if (r != 0) { bt_str("\r\n[MQTT] *** connect FAIL ***\r\n"); return; }
 
     /* HA 自动发现（v25 同款体验）：连上即发 discovery config（retain=1）。
      * 温度实体先行，HA 侧自动出现 "Neptune chip temp"。 */
@@ -1207,7 +1219,7 @@ void mqtt_probe(void)
         while (disc_cfg[dl]) dl++;
         r = wm_mqtt_client_publish(h, "homeassistant/sensor/w800_neptune_temp/config",
                                    disc_cfg, (unsigned short)dl, 0, 1);
-        rt_kprintf("\r\n[MQTT] HA discovery ret=%d\n", r);
+        { bt_str("\r\n[MQTT] HA discovery ret="); bt_num((unsigned)r); bt_str("\r\n"); }
     }
 
     /* Phase 5 验收形态：读 W800 片内温度传感器 → JSON 上报 */
@@ -1215,9 +1227,9 @@ void mqtt_probe(void)
         static char payload[48];
         void *adc = wm_drv_adc_init("adc");
         int temp = -999, i;
-        rt_kprintf("\r\n[MQTT] adc dev=%p\n", adc);
+        { bt_str("\r\n[MQTT] adc dev="); bt_hex((unsigned int)(rt_uintptr_t)adc); bt_str("\r\n"); }
         if (adc && wm_drv_thermal_sensor_read_temperature(adc, &temp) == 0) {
-            rt_kprintf("\r\n[MQTT] temperature=%d (0.1C)\n", temp);
+            { bt_str("\r\n[MQTT] temperature="); bt_num((unsigned)temp); bt_str(" (0.1C)\r\n"); }
             /* 手写 JSON（不赌 sprintf）：{"temp":12.3} */
             {
                 const char *pfx = "{\"temp_c\":";
@@ -1243,16 +1255,16 @@ void mqtt_probe(void)
                 r = wm_mqtt_client_publish(h, "neptune/sensor/chip_temp/state",
                                            payload, (unsigned short)pl2, 0, 0);
             }
-            rt_kprintf("\r\n[MQTT] publish ret=%d\n", r);
+            { bt_str("\r\n[MQTT] publish ret="); bt_num((unsigned)r); bt_str("\r\n"); }
         } else {
-            rt_kprintf("\r\n[MQTT] temp read FAIL=%d\n", temp);
+            { bt_str("\r\n[MQTT] temp read FAIL="); bt_num((unsigned)temp); bt_str("\r\n"); }
         }
         (void)i;
     }
 
     rt_thread_mdelay(500);
     wm_mqtt_client_disconnect(h);
-    rt_kprintf("\r\n[MQTT] === probe done ===\n");
+    bt_str("\r\n[MQTT] === probe done ===\r\n"); bt_mark('G');
 }
 
 /* ================= Phase 4：网络信息探测（2026-12-11 G-goal R2） =================
@@ -1260,6 +1272,31 @@ void mqtt_probe(void)
  * ip4_addr——偏移不猜，直接扫 netif 前 64B 的非零 u32）。 */
 extern void *wm_netif_get_netif(int iftype);
 extern int   wm_nm_get_wifi_station_state(void);
+
+/* v166 入口：一次性线程跑探针（G-46 同款） */
+static volatile unsigned char g_mqtt_busy = 0;
+static void mqtt_thread_entry(void *arg)
+{
+    (void)arg;
+    extern volatile unsigned char g_hb_ota;
+    g_hb_ota = 1;                    /* 线程活性：喂 WDT */
+    bt_mark('C');
+    mqtt_probe_impl();
+    bt_mark('Z');
+    g_mqtt_busy = 0;
+}
+
+void mqtt_probe(void)
+{
+    if (g_mqtt_busy) {
+        bt_str("\r\n[MQTT] probe already running\r\n");
+        return;
+    }
+    g_mqtt_busy = 1;
+    rt_thread_t tid = rt_thread_create("mqttp", mqtt_thread_entry, RT_NULL, 4096, 12, 10);
+    if (tid) { rt_thread_startup(tid); bt_str("\r\n[MQTT] probe thread started\r\n"); }
+    else { g_mqtt_busy = 0; bt_str("\r\n[MQTT] probe thread create FAIL\r\n"); }
+}
 
 void netinfo_probe(void)
 {
