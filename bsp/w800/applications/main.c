@@ -785,7 +785,7 @@ static void th_dump_all(void)
     static const char *const known[] = {
         "ota", "tshell", "led", "idle", "rfk", "uart0_rx",
         "tcpip_thread", "wm_nm", "event", "macsw",
-        "wpa_supplicant", "main", "mqttp", "mqttc", RT_NULL
+        "wpa_supplicant", "main", "mqttp", "mqttc", "wdt_watch", RT_NULL
     };
     int i;
     for (i = 0; known[i] != RT_NULL; i++) {
@@ -1046,6 +1046,18 @@ static int ota_init(void)
     {
         extern void wdt_setup_30s(void);
         wdt_setup_30s();
+    }
+    /* v178：起 WDT 看守线程（v174~v177 白忙三轮的教训：只写 entry 函数
+     * 忘了 rt_thread_create+startup——插桩代码三查第一条：代码≠在跑） */
+    {
+        static struct rt_thread wdt_watch_tcb;
+        static rt_uint8_t wdt_watch_stack[2048];
+        rt_err_t we = rt_thread_init(&wdt_watch_tcb, "wdt_watch", wdt_watch_entry, RT_NULL,
+                                     wdt_watch_stack, sizeof(wdt_watch_stack), 30, 10);
+        if (we == RT_EOK) rt_thread_startup(&wdt_watch_tcb);
+        bt_str("[wdt] watcher thread init ret=");
+        bt_num((unsigned)we);
+        bt_str("\r\n");
     }
     /* G-25：prio 4→15。铁证：直连路径的 ctrl 发送方=本线程(rt=4)>wpa(rt=5)
      * → sem release 唤醒本线程抢先 free 掉 execute 正在收尾的 r5 同步块
