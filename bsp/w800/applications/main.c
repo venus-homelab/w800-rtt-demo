@@ -836,78 +836,59 @@ static void ota_entry(void *param)
     bt_mark('O');                       /* ota 线程被调度到 */
 
     while (1) {
-        g_hb_ota = 1;                   /* G-18：命令通道心跳（10ms 节拍） */
-        /* v167：RX FIFO 抽干。原实现每轮只读 1 字节就 mdelay(10)——
-         * 收包速率被限到 ~100B/s，而主机以 115200 波特率灌入
-         * （~1150B/s）⇒ 16 字节 FIFO 溢出丢字节 ⇒ 命令被随机撕碎
-         * （2026-12-16 实测：发 35 字节命令设备只回显 17 字节、
-         * 换行被丢 ⇒ 命令根本不执行 + 一切"静默"现象的根源）。
-         * 现在每轮把 FIFO 抽干（有数据时节流 1ms，无数据 10ms），
-         *  sustained 速率足够 115200 全双工命令输入。 */
+        /* v167c：整循环重写（v167/v167b 踩坑记录）：
+         *  ①空闲轮询 10ms → 1ms：W800 RX FIFO 仅 16 字节，10ms 节拍下主机
+         *    突发写入在第一次轮询前就溢出丢尾字节（含换行）⇒ 命令不执行；
+         *  ②v167 的心跳放外层循环顶 + 空闲路径 continue 进内层 ⇒ 线程困在
+         *    内层、g_hb_ota 永不再刷新 ⇒ 30s 后 WDT 咬（用户实测）。
+         *  现在：抽干在内层、心跳在【每轮外层】都续，结构无嵌套 continue。 */
         {
             int drained = 0;
-            while (drained < 8) {
-                uint8_t cc;
-                c = 0;
-                if (!bt_getc_timeout(&cc, 20000)) {
-                    if (drained == 0) {
-                        /* 本轮无数据：原 idle 路径（smoke 打印/节流） */
-                        beats++;
-                        if (beats == 1) {
-                bt_mark('t');               /* 第一圈轮询路径走通 */
-                /* smoke：mdelay 前后 + rt_kprintf（线程上下文全验证） */
-                bt_mark('m');
-                bt_mark('d');               /* yield 后（原 mdelay 路径） */
-                rt_kprintf("[ota] smoke ok\n");
-                bt_mark('S');               /* 线程上下文 console TX OK */
-                /* G-18：开机打印复位原因（自动复位后自证"上次是狗咬的"） */
-                {
-                    extern void bt_str(const char *s);
-                    extern void bt_num(unsigned int v);
-                    unsigned reason = (*(volatile unsigned int *)0x20047EFCu) & 0xFFu;
-                    bt_str("\r\n[wdt] boot reason="); bt_num(reason);
-                    bt_str(reason == 3u ? " (WDT BITE!)" : reason == 5u ? " (OTA)" :
-                           reason == 4u ? " (ACTIVE)" : " (POWER_ON?)");
-                    bt_str("\r\n");
-                }
-            }
-            if ((beats % 100) == 0) {
-                bt_mark('N');               /* 2026-12-10 A/B：纯 mark 去 fifo_snapshot */
-            }
-                        /* v167b：空闲轮询 10ms→1ms。W800 RX FIFO 仅 16 字节，
-                         * 10ms 节拍下主机突发写入（pyserial 一次性灌命令）在
-                         * 第一次轮询前就溢出丢尾字节（含换行）⇒ 命令不执行。
-                         * 人手敲（字节间隔 >10ms）无此问题，故一直没暴露。
-                         * 1ms 节拍 = 两次轮询间至多 ~11 字节，16B FIFO 兜得住。 */
-                        rt_thread_mdelay(1);
-                        continue;
-                    }
-                    break;                          /* 抽干完成 */
-                }
-                c = cc;
+            while (drained < 8 && bt_getc_timeout(&c, 20000)) {
                 drained++;
+                bt_mark('r');                   /* 收到字节 */
+                bt_hex(c);
+                fifo_snapshot();
 
-        bt_mark('r');                       /* 收到字节 */
-        bt_hex(c);
-        fifo_snapshot();
-
-        if (c == 0x1b) {                    /* ESC=PC 弹幕噪声：清行缓冲防污染命令 */
-            cmd_pos = 0;
-            continue;
-        }
-        if (c == '\n' || c == '\r') {
-            cmd_line[cmd_pos] = 0;
-            ota_cmd_exec(cmd_line);
-            cmd_pos = 0;
-            continue;
-        }
-        if (cmd_pos < sizeof(cmd_line) - 1) {
-            cmd_line[cmd_pos++] = (char)c;
-        } else {
-            cmd_pos = 0;
-        }
+                if (c == 0x1b) {                /* ESC=PC 弹幕噪声：清行缓冲 */
+                    cmd_pos = 0;
+                    continue;
+                }
+                if (c == '\n' || c == '\r') {
+                    cmd_line[cmd_pos] = 0;
+                    ota_cmd_exec(cmd_line);
+                    cmd_pos = 0;
+                    continue;
+                }
+                if (cmd_pos < sizeof(cmd_line) - 1) {
+                    cmd_line[cmd_pos++] = (char)c;
+                } else {
+                    cmd_pos = 0;
+                }
             }
-            if (drained >= 8) rt_thread_mdelay(1);   /* v167：还有数据，快点回来 */
+            g_hb_ota = 1;                       /* G-18：命令通道心跳（每轮续） */
+            if (drained == 0) {
+                beats++;                        /* 空闲拍（原 smoke/boot-reason 打印） */
+                if (beats == 1) {
+                    bt_mark('t');
+                    bt_mark('m');
+                    bt_mark('d');
+                    rt_kprintf("[ota] smoke ok\n");
+                    bt_mark('S');
+                    {
+                        extern void bt_str(const char *s2);
+                        extern void bt_num(unsigned int v);
+                        unsigned reason = (*(volatile unsigned int *)0x20047EFCu) & 0xFFu;
+                        bt_str("\r\n[wdt] boot reason="); bt_num(reason);
+                        bt_str(reason == 3u ? " (WDT BITE!)" : reason == 5u ? " (OTA)" :
+                               reason == 4u ? " (ACTIVE)" : " (POWER_ON?)");
+                        bt_str("\r\n");
+                    }
+                }
+                rt_thread_mdelay(1);            /* v167b：空闲 1ms 轮询（FIFO 16B） */
+            } else if (drained >= 8) {
+                rt_thread_mdelay(1);            /* 可能还有数据：快点回来抽 */
+            }
         }
     }
 }
