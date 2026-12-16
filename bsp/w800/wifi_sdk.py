@@ -144,8 +144,8 @@ EX_LIBS = [
     'wm_common/libwm_common.a', 'wm_log/libwm_log.a',
     'partition_table/libpartition_table.a',
     'wpa_supplicant/libwpa_supplicant.a', 'xt804/libxt804.a',
-    /* mbedtls CANNOT cut: wpa_supplicant/port/crypto_freertos.c references
-     * mbedtls_mpi_* (v173b: undefined reference). WiFi needs it. */
+    # mbedtls CANNOT cut: wpa_supplicant/port/crypto_freertos.c references
+    # mbedtls_mpi_* (v173b: undefined reference). WiFi needs it.
     'driver/libdriver.a', 'mbedtls/libmbedtls.a',
 ]
 
