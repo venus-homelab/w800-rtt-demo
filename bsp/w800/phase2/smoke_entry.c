@@ -1286,13 +1286,23 @@ static void mqtt_thread_entry(void *arg)
     g_mqtt_busy = 0;
 }
 
+static volatile unsigned int g_mqtt_t0 = 0;
+
 void mqtt_probe(void)
 {
+    /* v169：busy 超时自愈——blob 的 connect 在 DNS 不可达等场景会永久挂起
+     * （实测 test.mosquitto.org 域名字符串卡死），flag 永不清零导致后续命令
+     * 全被 "already running" 挡回。60s 超时强制放行再试。 */
+    if (g_mqtt_busy && (rt_tick_get() - g_mqtt_t0) > 60000u) {
+        bt_str("\r\n[MQTT] prev probe stuck >60s, force release\r\n");
+        g_mqtt_busy = 0;
+    }
     if (g_mqtt_busy) {
         bt_str("\r\n[MQTT] probe already running\r\n");
         return;
     }
     g_mqtt_busy = 1;
+    g_mqtt_t0 = rt_tick_get();
     rt_thread_t tid = rt_thread_create("mqttp", mqtt_thread_entry, RT_NULL, 4096, 12, 10);
     if (tid) { rt_thread_startup(tid); bt_str("\r\n[MQTT] probe thread started\r\n"); }
     else { g_mqtt_busy = 0; bt_str("\r\n[MQTT] probe thread create FAIL\r\n"); }
