@@ -330,3 +330,26 @@ A. 栈回溯加长到 32 字 → map 反查调用链，确认是不是某 driver
 B. 直接对 wpa 的 driver ops 初始化做符号覆盖（SDK 源码
    components/wpa_supplicant/port/driver_w800.c 有全量实现，链的是预编译
    库——可用 v75/cryp 同款符号覆盖法换实现）。工作量中等。
+
+---
+
+## v184-v186 决定性突破（2026-12-16 深夜，tag v0.4.0/v0.4.1）
+
+### 根因链（AP 必崩实锤）
+之前 wpa 侧堆的假设（栈深度/ops NULL/PMK 注入）全部排除；真凶在 lwIP：
+1. v183 console 行级黑匣子（uart_putc 旁路攒 12 行）抓到最后日志：
+   `is connected` → `[mac] ft invalid` → `[ASSERT] L253 tcpip_thread_handle_msg`
+   （memp 消息 type 越界）。
+2. v184 展示另一起 `L365 do_memp_free_pool memp_free: mem properly aligned`。
+3. **统一解释= tcpip_thread 栈太小**（lwip 端口 sys_arch 默认栈+G-41 ×2 后仍不够）：
+   AP 流量（ARP/DHCP 广播/pbuf 链）深调用把栈踩进相邻堆（memp 池在堆上）
+   → 指针错乱 → L253/L365 同源。**手机热点流量轻 → 不崩**（历史所有
+   "同密码热点不崩"的终极解释）。
+4. v185 wm_os_internal_task_create 对 tcpip* 任务强制 24K 栈 → **AP 连上+
+   got ip+ 静置 2min+轮询 5 轮零 X 零断言**。实锤。
+
+### 其它产出
+- v186：[smk] 日志默认关（40 处全量 smk_p 门控），`dbg smk` 运行时开。
+- boot 只剩 [conn]/[I]/[hfix]/[F] 等关键行，DHCP 全程 2.7s（"慢"也是踩踏病征）。
+- ft 区被 app 覆盖 → tx_gain 全 0xFF（driver_w800.c def_gain 初值无兜底）：
+  **遗留隐患**（近距离无感，远距离/需要功率时可能是新坑）。
