@@ -734,6 +734,12 @@ static void ota_cmd_exec(const char *line)
                 g_dbg_mask ^= 0x6;   /* bit1|bit2 一起切 */
                 bt_str("\r\n[dbg] sys obs ");
                 bt_str((g_dbg_mask & 0x6) ? "ON\r\n" : "OFF\r\n");
+            } else if (line_is(a, "smk")) {
+                /* v186：smk 日志开关（默认关：[smk] 全量默认静默） */
+                extern volatile int g_smk_log_en;
+                g_smk_log_en = !g_smk_log_en;
+                bt_str("\r\n[smk] log ");
+                bt_str(g_smk_log_en ? "ON\r\n" : "OFF\r\n");
             } else if (line_is(a, "pmk")) {
                 /* v182：运行时切换 PMK 强制注入（AP 崩溃判定实验） */
                 extern int g_force_pmk;

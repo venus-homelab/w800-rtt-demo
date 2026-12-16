@@ -86,6 +86,11 @@ static char __smk_cinit_start[0];
 __attribute__((used, aligned(4), section(".wm_component_init_5")))
 static char __smk_cinit_end[0];
 
+/* v186：smk 日志门控（用户要求默认关、shell 可开）——
+ * [smk] 全量改走 smk_p()；boot/wifi 关键信息看 [conn]/[I] 即可。 */
+volatile int g_smk_log_en = 0;
+#define smk_p(fmt, ...)   do { if (g_smk_log_en) rt_kprintf(fmt, ##__VA_ARGS__); } while (0)
+
 static void components_init_walk(void)
 {
     typedef int (*cinit_fn_t)(void);
@@ -94,7 +99,7 @@ static void components_init_walk(void)
     char *p = __smk_cinit_start;
     while (p < __smk_cinit_end) {
         cinit_fn_t fn = *(cinit_fn_t *)(void *)p;
-        rt_kprintf("[smk] cinit fn@%p\n", (void *)fn);
+        smk_p("[smk] cinit fn@%p\n", (void *)fn);
         fn();
         p += 4;
     }
@@ -690,11 +695,11 @@ void smoke_entry(const char *ssid, const char *pwd)
      * [0](SRAM) 伪装成 PSRAM 名 → wm_heap_init 跳过（PSRAM 分支 caps|=INVALID）；
      * [1](DRAM) size 覆写 124KB（wm_heap_init 重算公式不减反准）。
      * 官方语义下 [0]=bss 后全 SRAM，与 RTT 堆撞车（两分配器同区必炸）。 */
-    rt_kprintf("[smk] -1 heap coexist map\n");
+    smk_p("[smk] -1 heap coexist map\n");
     wm_soc_memory[0].mem_name = "PSRAM";
     wm_soc_memory[1].size_in_bytes = 0x1F000u - 4u;
 
-    rt_kprintf("[smk] 0 soc_init\n");
+    smk_p("[smk] 0 soc_init\n");
     soc_init();
 
     /* v176c：PMK 预算挪到 soc_init【之后】——实锤链：预算跑早了会让
@@ -724,17 +729,17 @@ void smoke_entry(const char *ssid, const char *pwd)
             rt_kprintf("[pmk] precomputed(after-soc) ssid=%s pmk=%s\r\n", g_conn_ssid, hx);
         }
     }
-    rt_kprintf("[smk] 0.5 log_port_init\n");
+    smk_p("[smk] 0.5 log_port_init\n");
     wm_log_port_init();
 
-    rt_kprintf("[smk] 1 irq_init\n");
+    smk_p("[smk] 1 irq_init\n");
     wm_hal_irq_init();
 
-    rt_kprintf("[smk] 2 clock_init\n");
+    smk_p("[smk] 2 clock_init\n");
     rcc = wm_drv_clock_init("rcc");
-    rt_kprintf("[smk]   rcc=%p\n", rcc);
+    smk_p("[smk]   rcc=%p\n", rcc);
 
-    rt_kprintf("[smk] 2.5 irq_bridge\n");
+    smk_p("[smk] 2.5 irq_bridge\n");
     {
         extern void irq_bridge_init(void);
         irq_bridge_init();               /* 必须在驱动 init 前：让 attach_sw_vector 的槽位检查通过 */
@@ -742,7 +747,7 @@ void smoke_entry(const char *ssid, const char *pwd)
         wdt_irq_attach();                /* G-30rev2：桥接后挂 WDT expiry#1 ISR（真喂狗） */
     }
 
-    rt_kprintf("[smk] 3 pmu/dma/gpio init\n");
+    smk_p("[smk] 3 pmu/dma/gpio init\n");
     /* 官方 soc_basic_init 拆分版：其 clock 门控关闭清单与注释矛盾（可能关掉
      * 在用的 UART0/CORET 门控 → console 死，2026-12-11 实证挂在它尾部），
      * 故只做设备层 init（门控 reset 后默认全开，不关只费电）。
@@ -750,7 +755,7 @@ void smoke_entry(const char *ssid, const char *pwd)
      * MAC 中断 0 pending 疑似射频未上电。 */
     {
         void *pmu = wm_drv_pmu_init("pmu");
-        rt_kprintf("[smk]   pmu=%p\n", pmu);
+        smk_p("[smk]   pmu=%p\n", pmu);
     }
     wm_drv_dma_init("dma");
     wm_drv_gpio_init("gpio");
@@ -769,33 +774,33 @@ void smoke_entry(const char *ssid, const char *pwd)
                              (1u<<12)|(1u<<13)|(1u<<14)|(1u<<15)|(1u<<16)|
                              (1u<<17)|(1u<<18)|(1u<<19)|(1u<<20)|(1u<<21);
         int gr = wm_hal_clock_disable(hal, gates);
-        rt_kprintf("[smk]   B plan gate disable ret=%d (hal=%p gates=%08x)\n",
+        smk_p("[smk]   B plan gate disable ret=%d (hal=%p gates=%08x)\n",
                    gr, hal, gates);
     }
 #endif
 
-    rt_kprintf("[smk] 4 os_internal_init\n");
+    smk_p("[smk] 4 os_internal_init\n");
     wm_os_internal_init(RT_NULL);
 
-    rt_kprintf("[smk] 5 srand\n");
+    smk_p("[smk] 5 srand\n");
     srand((unsigned)rt_tick_get());
 
-    rt_kprintf("[smk] 6 flash_init\n");
+    smk_p("[smk] 6 flash_init\n");
     wm_drv_flash_init("iflash");
 
-    rt_kprintf("[smk] 7 partition_table_init\n");
+    smk_p("[smk] 7 partition_table_init\n");
     wm_partition_table_init();
 
-    rt_kprintf("[smk] 8 ft_param_init\n");
+    smk_p("[smk] 8 ft_param_init\n");
     wm_ft_param_init();
 
-    rt_kprintf("[smk] 9 rf_check\n");
+    smk_p("[smk] 9 rf_check\n");
     wm_rf_check();
 
-    rt_kprintf("[smk] 10 nvs_init\n");
+    smk_p("[smk] 10 nvs_init\n");
     wm_nvs_init("nvs");
 
-    rt_kprintf("[smk] 11 dt_auto_init\n");
+    smk_p("[smk] 11 dt_auto_init\n");
     wm_dt_auto_init_device();
     /* 2026-12-13 resume-wifi：dt_auto_init 会把 I2C/ADC 驱动初始化并开它们的
      * VIC 中断（实测 iser 从 0x02000000 变成含 bit10/bit11），但这两个外设
@@ -825,9 +830,9 @@ void smoke_entry(const char *ssid, const char *pwd)
                    VIC_ISER[0], VIC_ISPR[0], VIC_IABR[0]);
     }
 
-    rt_kprintf("[smk] 12 event_init 跳过（组件表里有，避免重复创建/删队列）\n");
+    smk_p("[smk] 12 event_init 跳过（组件表里有，避免重复创建/删队列）\n");
 
-    rt_kprintf("[smk] 13 components_init (段遍历: event_init + nm_core_init)\n");
+    smk_p("[smk] 13 components_init (段遍历: event_init + nm_core_init)\n");
     components_init_walk();
 
 
@@ -839,7 +844,7 @@ void smoke_entry(const char *ssid, const char *pwd)
         wm_os_task_t g3t;
         int rc = wm_os_internal_task_create(&g3t, "g3probe", g3_probe_entry,
                                             (void *)0x61C3AA5u, 2048, 20, 0);
-        rt_kprintf("[smk] 13.6 g3probe create=%d\n", rc);
+        smk_p("[smk] 13.6 g3probe create=%d\n", rc);
     }
 
     /* F-3（2026-12-11 19:25，接 G-8 实锤）：wm_wifi_init 顶层链会卡在
@@ -861,9 +866,9 @@ void smoke_entry(const char *ssid, const char *pwd)
         wm_os_task_t g8t;
         int gc = wm_os_internal_task_create(&g8t, "g8watch", g8_watch_entry,
                                             RT_NULL, 2048, 25, 0);
-        rt_kprintf("[smk] 13.4 g8watch create=%d\n", gc);
+        smk_p("[smk] 13.4 g8watch create=%d\n", gc);
 #endif
-        rt_kprintf("[smk] 13.4 g8watch DISABLED (G-52 clean run)\n");
+        smk_p("[smk] 13.4 g8watch DISABLED (G-52 clean run)\n");
     }
     /* H-3（2026-12-11 20:45）：回到官方顶层链。F-3 绕 wpa=connect 无人处理
      * （E 计划实证 ctrl iface 消息需要 wpa_supplicant 线程）；WPA2 握手
@@ -880,9 +885,9 @@ void smoke_entry(const char *ssid, const char *pwd)
      * 输出）。wifi_init 返回后立刻关掉它。 */
     {
         extern unsigned char g_wifi_log_enable;   /* libmacsw bss 符号 */
-        rt_kprintf("[smk] macsw log_enable=%u (保活，conn 期开)\n", g_wifi_log_enable);
+        smk_p("[smk] macsw log_enable=%u (保活，conn 期开)\n", g_wifi_log_enable);
     }
-    rt_kprintf("[smk] 13.5 wifi_init=%d (H-3 官方顶层链)\n", wi);
+    smk_p("[smk] 13.5 wifi_init=%d (H-3 官方顶层链)\n", wi);
     /* v130：修 ext_callback 链表自环（v129 实锤：tcpip 死循环在
      * netif_invoke_ext_callback 遍历——lwip_netif_ext_status.next 指向
      * 自身。lwip 的 netif_add_ext_callback 注册后 head.next=&cb、cb.next
@@ -912,7 +917,7 @@ void smoke_entry(const char *ssid, const char *pwd)
          * netif_add_ext_callback 二次注册会让回调链表自环（next=自己）→
          * tcpip 死循环在 netif_invoke_ext_callback → nm 等 API_CALL 永等
          * → IP 层不通（v129/v130 栈帧实锤）。故 13.5b 永久跳过。 */
-        rt_kprintf("[smk] 13.5b net_stack_init SKIP (nm_core 已建链，防自环)\n");
+        smk_p("[smk] 13.5b net_stack_init SKIP (nm_core 已建链，防自环)\n");
     }
     {
         extern int wm_wifi_drv_init(void *cfg);
@@ -947,7 +952,7 @@ void smoke_entry(const char *ssid, const char *pwd)
         /* r14：MAC 打印——ft 区已毁（历次 --erase），wm_ft_get_mac_addr 读出
          * 值从未暴露。若全零/无效：AP 拒无效 MAC = deauth reason 2 完美解释
          * （且几十轮连接同用该 MAC → AP 侧认证状态混乱/疲劳统一解释）。 */
-        rt_kprintf("[smk] mac=%02x:%02x:%02x:%02x:%02x:%02x (ret src=ft)\n",
+        smk_p("[smk] mac=%02x:%02x:%02x:%02x:%02x:%02x (ret src=ft)\n",
                    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
         cfg.task_prio     = 14;
         cfg.task_stk_size = 3072;
@@ -959,10 +964,10 @@ void smoke_entry(const char *ssid, const char *pwd)
          * driver_ops.init），此处再调会用全 NULL 回调表覆盖 wpa 注册的
          * scan/asso/disasso 回调 → 只在 wifi_init 失败时走 F-3 fallback。 */
         if (wi == 0) {
-            rt_kprintf("[smk] 13.5c skip drv_init (H-3 已含, 防 NULL 回调覆盖)\n");
+            smk_p("[smk] 13.5c skip drv_init (H-3 已含, 防 NULL 回调覆盖)\n");
         } else {
             int dr = wm_wifi_drv_init(&cfg);
-            rt_kprintf("[smk] 13.5c drv_init=%d (F-3 fallback)\n", dr);
+            smk_p("[smk] 13.5c drv_init=%d (F-3 fallback)\n", dr);
         }
     }
 
@@ -988,14 +993,14 @@ void smoke_entry(const char *ssid, const char *pwd)
                 }
             }
             if (same) {
-                rt_kprintf("[smk] 0 already connected (state=%d) same ssid -> skip\n", st_now);
+                smk_p("[smk] 0 already connected (state=%d) same ssid -> skip\n", st_now);
                 {
                     extern volatile unsigned char g_hb_ota;
                     g_hb_ota = 1;   /* 续心跳即可返回 */
                 }
                 return;
             }
-            rt_kprintf("[smk] 0 connected(state=%d) but different ssid -> disconnect first\n", st_now);
+            smk_p("[smk] 0 connected(state=%d) but different ssid -> disconnect first\n", st_now);
             {
                 extern int wm_wifi_disconnect(void);
                 int w;
@@ -1005,7 +1010,7 @@ void smoke_entry(const char *ssid, const char *pwd)
                         wm_nm_get_wifi_station_state() != 4) break;
                     rt_thread_mdelay(100);
                 }
-                rt_kprintf("[smk] 0 disconnect done, state=%d\n",
+                smk_p("[smk] 0 disconnect done, state=%d\n",
                            wm_nm_get_wifi_station_state());
             }
         }
@@ -1017,7 +1022,7 @@ void smoke_entry(const char *ssid, const char *pwd)
          * wpa 4-way 过、PMK 修复生效)，阻塞的只是调用方 ota 线程自己! 它永埋
          * 在里面 → 命令通道死 → wifi info/mqtt 全不能用。搬走后 ota 立即返回，
          * 命令通道随时可用，连接在 conn 线程里跑完。 */
-        rt_kprintf("[smk] 14 wifi_station_start ssid=%s (spawn conn thread)\n", ssid);
+        smk_p("[smk] 14 wifi_station_start ssid=%s (spawn conn thread)\n", ssid);
         {
             struct conn_cfg { char ssid[33]; char pwd[65]; };
             static struct conn_cfg cc;   /* 静态：线程存活期内有效 */
@@ -1031,7 +1036,7 @@ void smoke_entry(const char *ssid, const char *pwd)
                 extern unsigned int g_conn_t0;
                 g_ota_busy = 1;
                 g_conn_t0 = rt_tick_get();
-                rt_kprintf("[smk]    conn window open (busy=1)\n");
+                smk_p("[smk]    conn window open (busy=1)\n");
             }
             {
                 extern int conn_thread_spawn(void *cfg);
@@ -1040,24 +1045,24 @@ void smoke_entry(const char *ssid, const char *pwd)
                 bt_mark('C');   /* G-53 r7：spawn 夹逼（ota 埋点定位） */
                 cr = conn_thread_spawn(&cc);
                 bt_mark('c');
-                rt_kprintf("[smk]    conn thread spawn ret=%d\n", cr);
+                smk_p("[smk]    conn thread spawn ret=%d\n", cr);
             }
         }
     } else {
-        rt_kprintf("[smk] 14 skip station_start (assembly-only)\n");
+        smk_p("[smk] 14 skip station_start (assembly-only)\n");
         /* D 计划（2026-12-11 16:20 诊断：netif=NULL 是 scan 死等根因）：
          * wpa sync sem 被防呆吞掉 → wm_wifi_init 提前 return → netif 未建。
          * 显式补建 lwIP net stack（幂等，nm 消息路径还会再用）。 */
         {
             int wi = wm_wifi_init();
             int ns = wm_net_stack_init();
-            rt_kprintf("[smk] 14.5 wifi_init=%d net_stack_init=%d\n", wi, ns);
+            smk_p("[smk] 14.5 wifi_init=%d net_stack_init=%d\n", wi, ns);
         }
     }
     /* G-53 r7：15 步去掉 state 查询（rev6 铁证：此查询死等 nm 回复，nm 正被
      * conn 的 nm_start 占着 → ota 埋死=命令通道死）。state 由 kicker probe
      * 每 2s 持续供给，这里不再与 conn 竞争 nm。 */
-    rt_kprintf("[smk] 15 (assembly done)\n");
+    smk_p("[smk] 15 (assembly done)\n");
     {
         extern void bt_mark(char c);
         bt_mark('V');   /* r7：15 步到达标记（bt 抗吞） */
@@ -1066,7 +1071,7 @@ void smoke_entry(const char *ssid, const char *pwd)
     {
         extern volatile unsigned char g_ota_busy;
         g_ota_busy = 0;   /* G-20：smoke 返回（连接等待结束）恢复常规喂狗 */
-        rt_kprintf("[smk]    conn window close (busy=0)\n");
+        smk_p("[smk]    conn window close (busy=0)\n");
     }
 }
 
