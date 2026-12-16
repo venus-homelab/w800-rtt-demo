@@ -308,7 +308,9 @@ static void mqttc_thread_entry(void *arg)
     unsigned char sa[16];
     unsigned char conn[20] = {0x10, 0x10, 0, 4, 'M','Q','T','T', 4, 2, 0, 0x3C,
                               0, 4, 'w','8','0','0'};
-    unsigned char pub[20] = {0x30, 0, 0, 9, 'w','8','0','0','/','t','e','s','t'};
+    /* v172：PUBLISH 带 RETAIN（固定头 0x31=QoS0|RETAIN）——broker 留存最后
+     * 一条，宿主机随时 mosquitto_sub 都能查到（设备不稳也不怕错过）。 */
+    unsigned char pub[20] = {0x31, 0, 0, 9, 'w','8','0','0','/','t','e','s','t'};
     unsigned char rx[32];
     int fd, spin, r;
     long got;
