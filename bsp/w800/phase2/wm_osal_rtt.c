@@ -343,6 +343,14 @@ wm_os_status_t wm_os_internal_task_create(wm_os_task_t *task, const char *name,
     {
         uint32_t alloc_stk = stk_size * 2u;
         if (alloc_stk < 8192u) alloc_stk = 8192u;
+        /* v181：wpa_supplicant 专用再 ×2（6144→12288→24576）。实锤链：
+         * 连 WPA2 路由器 AP 时 X 00000000 崩溃（sp 在 wpa 栈域、栈上 12 字
+         * 被 0x36363636 覆盖=栈溢出签名），同密码手机热点不崩——差异在
+         * AP 的 RSN/vendor IE 更多 → wpa 的扫描/关联/SME 解析路径深得多。
+         * 12KB 仍不够，先翻 24KB 验证。若仍崩 → 不是深度问题，转查踩踏。 */
+        if (name && name[0]=='w' && name[1]=='p' && name[2]=='a' &&
+            name[3]=='_' && name[4]=='s')
+            alloc_stk = 24576u;
         stk_size = alloc_stk;
     }
     /* 2026-12-11: wm prio 越大越高(0-15)，RTT 越小越高(0-31)。
