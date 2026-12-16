@@ -157,7 +157,10 @@ static void wdt_watch_entry(void *arg)
         if (g_wdt_reported) continue;
         /* v175：判据换成 ISR 置的 pending（距上次喂狗 >20s）——独立于
          * ota 线程活性（v174 教训：ota 和看守同源受害时判据失效）。 */
-        if (!g_wdt_pending) continue;
+        /* v177：双判据——ISR pending（tick 活着时）OR ota 循环停滞 25s
+         * （tick 死了/ota 埋了时；v175 单判据漏抓的教训）。 */
+        if (!g_wdt_pending && (rt_tick_get() - g_ota_loop_tick) < 25000u)
+            continue;
         g_wdt_reported = 1;
         bt_str("\r\n[wdt!] WDT 20s 未喂 - 抓现场\r\n");
         bt_str("[wdt!] irq_off_max=");
