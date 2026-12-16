@@ -495,3 +495,31 @@ pmktest                    # PBKDF2 自拍（blob 版 vs 手搓版）
   （wpa_ssid 实例不一致嫌疑：upd_psk 写的 struct 与 set_suites 读的不是同一个）。
 - MQTT：手机热点网段（192.168.210.x）与 broker（192.168.31.x）不同网段，
   需用户决策 broker 位置或改用可达 AP。
+
+## v172（2026-12-16）：MQTT 端到端闭环 ✅
+
+### 最终实测证据（v171/v172，宿主机 mosquitto 同机抓包）
+```
+[mqttc] connect r=0
+[mqttc] CONNECT sent
+[mqttc] CONNACK type=0x20 rc=0        ← broker 批准连接
+[mqttc] PUBLISH sent (w800/test = hello)   ← retain=1
+[mqttc] done
+```
+宿主机 `mosquitto_sub -t 'w800/#' -v` 实抓：**`w800/test hello`**
+
+### 今日全部修复（tag v0.3.0 时累计）
+| 版本 | 修复 |
+|---|---|
+| v165 | IPC take 路径识别临界区改 try-take——根治 `scheduler is not available` 断言风暴 |
+| v166 | MQTT 探针搬独立线程（blob  connect 无超时死等 CONNACK 堵死命令通道） |
+| v167/167b/167c | RX FIFO 抽干 + 空闲轮询 1ms + 循环重构（修命令字节丢失/心跳停摆 WDT） |
+| v168 | **cmd_line 32→128**——长命令（35B `mqttc ip:port`）被吃成幽灵命令的真凶 |
+| v169 | MQTT busy 标志 60s 超时自愈 |
+| v170/v171 | 自搓最小 MQTT 客户端（绕开 SDK blob），v171 独立线程+非阻塞 |
+| v172 | PUBLISH 加 RETAIN——broker 留存，宿主机随时可查 |
+
+### 遗留（TODO-wifi.md）
+- WDT 30s 复位（4 条待查方向）
+- 连接若干轮后 SDK 线程集体消失（th 只剩 ota/led/main，nm 卡 state=1）
+- SDK 依赖精简（MQTT 通后执行：砍 libmqtt/mbedtls 等）
