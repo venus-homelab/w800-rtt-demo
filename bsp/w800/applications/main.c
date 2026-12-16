@@ -60,6 +60,8 @@ extern int  wm_drv_sha1_final(void *dev, void *ctx, unsigned char *out);
 /* 裸 UART0 打点（boot_trace.c，无 RT 依赖，带 FIFO 满超时防挂死） */
 extern void bt_mark(char c);
 extern void bt_str(const char *s);
+extern volatile unsigned int g_dbg_mask;   /* wm_osal_rtt.c 定义：dbg 位域 */
+
 extern void bt_putc(char c);
 extern void bt_hex(unsigned int v);
 extern void bt_num(unsigned int v);
@@ -715,7 +717,7 @@ static void ota_cmd_exec(const char *line)
             if (*a == 0 || line_is(a, "status")) {
                 bt_str("\r\n[dbg] mask=0x");
                 bt_hex(g_dbg_mask);
-                bt_str(" (bit0=logDEBUG bit1=sysfetch bit2=semwait)\r\n");
+                bt_str(" (bit0=logDEBUG bit1=sysfetch bit2=semwait bit3=rxecho)\r\n");
             } else if (line_is(a, "on") || line_is(a, "all")) {
                 g_dbg_mask = 0x7;
                 bt_str("\r\n[dbg] ALL ON (log=DEBUG, sys on)\r\n");
@@ -732,6 +734,11 @@ static void ota_cmd_exec(const char *line)
                 g_dbg_mask ^= 0x6;   /* bit1|bit2 一起切 */
                 bt_str("\r\n[dbg] sys obs ");
                 bt_str((g_dbg_mask & 0x6) ? "ON\r\n" : "OFF\r\n");
+            } else if (line_is(a, "echo")) {
+                /* v179：bit3=RX 字节回显（0x76 0x65 0x72… + fifo 计数） */
+                g_dbg_mask ^= 0x8;
+                bt_str("\r\n[dbg] rx echo ");
+                bt_str((g_dbg_mask & 0x8) ? "ON\r\n" : "OFF\r\n");
             } else if (line_is(a, "sha1")) {
                 /* v153：wm_drv_sha1_start 调用方跟踪（定位 PBKDF2 干扰源） */
                 extern int g_eh_trace;
@@ -993,9 +1000,15 @@ static void ota_entry(void *param)
             int drained = 0;
             while (drained < 8 && bt_getc_timeout(&c, 20000)) {
                 drained++;
-                bt_mark('r');                   /* 收到字节 */
-                bt_hex(c);
-                fifo_snapshot();
+                /* v179：RX 字节回显收进 dbg bit3（默认关）——WiFi/MQTT 全通后
+                 * 这套 hex+fifo 噪声已无取证价值，反而淹没正常输出（用户反馈）。
+                 * 需要字节级排障时 `dbg echo on` 临时打开。 */
+                if (g_dbg_mask & 0x8u) {
+                    extern void bt_mark(char c);
+                    bt_mark('r');
+                    bt_hex(c);
+                    fifo_snapshot();
+                }
 
                 if (c == 0x1b) {                /* ESC=PC 弹幕噪声：清行缓冲 */
                     cmd_pos = 0;
