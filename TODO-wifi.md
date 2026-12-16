@@ -87,3 +87,36 @@
 ### 临时规避（已生效）
 - 连接流程幂等闸门（v163）已免"重复 wifi 命令必败"的问题，但不解决 WDT。
 - 实测：v161b 正式版（无诊断打印）单轮连接 + DHCP 稳定。
+
+---
+
+## SDK 依赖精简方案（2026-12-16 记录，MQTT 通后执行）
+
+### 用户指示（原则）
+- **除 WiFi/蓝牙这类绕不开的用 SDK，其他组件一律不用 SDK**（用户明确要求）。
+- SDK 占空间，能排除的尽量排除。
+
+### 现状（v170）
+- `bsp/w800/wifi_sdk.py`：BLOB_LIBS（whole-archive）= libmacsw/libwpas/libcontroller/librf
+  （WiFi 核心，必需）；EX_LIBS 20 个，其中 **`mqtt/libmqtt.a` 明确要砍**
+  （用户指示 + blob 客户端无超时死等 CONNACK/错误码黑盒 -25 的实测）。
+- 体积占比（rtthread.map 段数）：mbedtls 5235 段 > macsw 2542 > controller 3200 >
+  libmqtt 1641 > wpas 428 > rf 297。**libmqtt/mbedtls 是两块可砍的大头**
+  （mbedtls 待验证：wpas 可能引用它，砍完看 undefined 符号再定）。
+- EX_LIBS 里没被引用的库链接器本就会丢弃（非 whole-archive），真正的大头是
+  4 个 whole-archive blob 库 + 被引用的组件。
+
+### 执行步骤（MQTT 通后）
+1. 从 `EX_LIBS` 删 `mqtt/libmqtt.a`；`mbedtls` 试删，undefined 则加回。
+2. 删 `phase2/smoke_entry.c` 里基于 blob 的 `mqtt_probe（）`（v170 起 MQTT
+   改走 main.c 的 `mqttc <ip> <port>` 最小客户端 / 或 RT-Thread 官方 MQTT 包）。
+3. 复查 `wm_debug/wm_ft_param/wm_nvs/wm_netif_mgr` 等是否真的被引用，
+   无引用则从 EX_LIBS 摘掉（链接器本来就丢，但摘掉清爽）。
+4. 记录前后 size 对比（text/data/bss）。
+
+### RT-Thread 官方 MQTT 包接入条件（已评估）
+- 本 BSP 的 lwIP 是 SDK 的 liblwip_rtt.a（`# CONFIG_RT_USING_LWIP is not set`，
+  不走 RT-Thread 内置 net 组件），但 socket 接口标准且实测可用
+  （`tcp` CONNECTED / v170 mqttc 同路径）→ RT-Thread MQTT 包可用。
+- 需要 env/menuconfig 拉包，或手动把包源码放 `bsp/w800/packages/` 走自定义
+  SConscript（与 vendor/ 同思路：第三方源码不入库或单独目录+引导脚本）。
