@@ -63,6 +63,12 @@ volatile unsigned int g_dbg_mask = 0;   /* 默认全关：干净串口 */
 
 const unsigned int HZ = 1000;   /* libmacsw 引用（=configTICK_RATE_HZ） */
 
+static int eh_no_sched_ctx(void)
+{
+    if (rt_interrupt_get_nest() > 0) return 1;   /* ISR：原本就特殊处理 */
+    return rt_critical_level() != 0;             /* v165：临界区内 */
+}
+
 /* ================= csi_kernel ================= */
 void csi_kernel_intrpt_enter(void) { rt_interrupt_enter(); }
 void csi_kernel_intrpt_exit(void)  { rt_interrupt_leave(); }
@@ -634,12 +640,11 @@ wm_os_status_t wm_os_internal_sem_acquire(wm_os_sem_t sem, uint32_t wait_time)
     if (sem == RT_NULL || type != 2 /* RT_Object_Class_Semaphore */) {
         return (wait_time == WM_OS_WAIT_TIME_MAX) ? WM_OS_FAIL : WM_OS_TIMEOUT;
     }
-    if (rt_interrupt_get_nest() > 0) {
-        /* G-53 r16：RTT 5.x 的 rt_sem_take 连 0 等待也在 ISR 断言炸
-         *（_rt_sem_take 的 RT_DEBUG_SCHEDULER_AVAILABLE，ipc.c:573——
-         * r15 实锤 "shall not be used in ISR"→WDT 复位）。ISR 里手动
-         * 原子 take：关中断读 value，>0 则 value--（FreeRTOS ISR 语义
-         * xSemaphoreTakeFromISR 等价），0 则立即 TIMEOUT 不挂起。 */
+    if (eh_no_sched_ctx()) {
+        /* G-53 r16 / v165：ISR 或临界区内——rt_sem_take 的
+         * RT_DEBUG_SCHEDULER_AVAILABLE 会断言炸（v165：临界区同样触发）。
+         * 手动原子 try-take：关中断读 value，>0 则 value--，0 则立即
+         * TIMEOUT/FAIL 不挂起（持锁时也不可能等得到，try 是正确语义）。 */
         rt_base_t lv = rt_hw_interrupt_disable();
         if (((struct rt_semaphore *)sem)->value > 0) {
             ((struct rt_semaphore *)sem)->value--;
@@ -735,6 +740,30 @@ wm_os_status_t wm_os_internal_mutex_acquire(wm_os_mutex_t mutex, uint32_t wait_t
 {
     rt_err_t e;
     if (rt_interrupt_get_nest() > 0) return WM_OS_FAIL;   /* v64 回退：ISR 手写 take 破坏 owner/hold/taken_list 记账致重启；保持 FAIL */
+    if (rt_critical_level() != 0) {
+        /* v165：临界区内 rt_mutex_take 同样断言（ipc.c:1331）。手动做
+         * 无竞争 take（复刻 _rt_mutex_take 的无竞争路径：owner=NULL →
+         * owner=self/hold=1/挂 taken_object_list；owner=self → hold++），
+         * 有竞争直接 TIMEOUT（持锁方此刻跑不了，等不到）。 */
+        struct rt_thread *me = (struct rt_thread *)rt_thread_self();
+        struct rt_mutex *m = (struct rt_mutex *)mutex;
+        rt_base_t lv = rt_hw_interrupt_disable();
+        if (m->owner == RT_NULL) {
+            m->owner = me;
+            m->priority = 0xff;
+            m->hold = 1;
+            rt_list_insert_after(&me->taken_object_list, &m->taken_list);
+            rt_hw_interrupt_enable(lv);
+            return WM_OS_SUCCESS;
+        }
+        if (m->owner == me && m->hold < RT_MUTEX_HOLD_MAX) {
+            m->hold++;
+            rt_hw_interrupt_enable(lv);
+            return WM_OS_SUCCESS;
+        }
+        rt_hw_interrupt_enable(lv);
+        return (wait_time == WM_OS_WAIT_TIME_MAX) ? WM_OS_FAIL : WM_OS_TIMEOUT;
+    }
     e = rt_mutex_take((rt_mutex_t)mutex, WM_TICKS(wait_time));
     if (e == RT_EOK) return WM_OS_SUCCESS;
     if (e == -RT_ETIMEOUT) return WM_OS_TIMEOUT;
@@ -807,7 +836,7 @@ wm_os_status_t wm_os_internal_queue_send(wm_os_queue_t queue, void *msg)
      * timeout!=0 时会走 RT_DEBUG_SCHEDULER_AVAILABLE 检查（ISR/关中断/
      * 持调度锁 → RT_ASSERT(0)）。官方 xQueueSend(...,0) 的零超时语义正是
      * 为 ISR 调用设计的安全形态；v63 的 1s 有界阻塞只适用于线程上下文。 */
-    rt_int32_t q_to = (rt_interrupt_get_nest() > 0) ? 0 : 1000;
+    rt_int32_t q_to = eh_no_sched_ctx() ? 0 : 1000;   /* v165：ISR/临界区一律 0 超时 */
     return rt_mq_send_wait((rt_mq_t)queue, &msg, sizeof(void *), q_to) == RT_EOK
            ? WM_OS_SUCCESS : WM_OS_FAIL;
 }
@@ -837,8 +866,9 @@ wm_os_status_t wm_os_internal_queue_receive(wm_os_queue_t queue, void **msg, uin
             rt_kprintf("[qrecv] q=%p wt=%u\n", (void *)queue, (unsigned)wait_time);
     }
     /* v146b：修正双重接收 bug（第一行 recv 吃掉消息，第二行 FOREVER 挂起） */
-    if (rt_interrupt_get_nest() > 0) e = rt_mq_recv((rt_mq_t)queue, &item, sizeof(void *), 0);
-    else                             e = rt_mq_recv((rt_mq_t)queue, &item, sizeof(void *), WM_TICKS(wait_time));
+    /* v165：ISR/临界区内 _rt_mq_recv 的 timeout!=0 同样断言 → 超时归零 */
+    if (eh_no_sched_ctx()) e = rt_mq_recv((rt_mq_t)queue, &item, sizeof(void *), 0);
+    else                   e = rt_mq_recv((rt_mq_t)queue, &item, sizeof(void *), WM_TICKS(wait_time));
     if (e >= 0) { *msg = item; return WM_OS_SUCCESS; }   /* >=0 = 收到字节数 */
     if (e == -RT_ETIMEOUT) return WM_OS_TIMEOUT;
     return WM_OS_FAIL;
@@ -951,7 +981,7 @@ wm_os_status_t wm_os_internal_event_get(wm_os_event_t *event, uint32_t wait_even
             if (event == RT_NULL) return WM_OS_TIMEOUT;
         }
     }
-    in_isr = rt_interrupt_get_nest() > 0;
+    in_isr = eh_no_sched_ctx();   /* v165：临界区内同 ISR 语义 */
     if (in_isr) {
         /* G-53 r21：rt_event_recv 在 ISR **无条件断言**（ipc.c:2142
          * RT_DEBUG_SCHEDULER_AVAILABLE(RT_TRUE)，G-21 的 ISR 分支没绕开）。
@@ -1108,6 +1138,15 @@ uint32_t wm_os_internal_get_time_ms(void) { return (uint32_t)rt_tick_get_millise
 
 void wm_os_internal_set_critical(void)    { rt_enter_critical(); }
 void wm_os_internal_release_critical(void){ rt_exit_critical(); }
+
+/* v165：RTT 的 RT_DEBUG_SCHEDULER_AVAILABLE（sem_take/mutex_take/event_recv/
+ * mb/mq_send_wait/recv 都有）在【rt_critical_level()!=0】时断言
+ * "scheduler is not available" + RT_ASSERT(0)。blob 合法地在临界区里调
+ * IPC（tls_wl_rx_proc/tls_wl_mlme_proc/wm_heap_caps_free… 官方 FreeRTOS 版
+ * 允许；2026-12-16 实测断言风暴刷死串口、拖垮连接）。
+ * 对策：IPC 拿取路径识别"线程上下文但持调度锁/临界区"，改走 try-take 语义
+ * （关中断快照，与 ISR 分支同款），绝不调会断言的 RTT 函数。
+ * 释放路径（sem_release/mutex_release/event_send）RTT 无断言，不动。 */
 
 static uint32_t wm_rtt_alloc_cnt = 0;
 void *wm_os_internal_calloc_tracing(uint32_t count, uint32_t size)
