@@ -694,11 +694,15 @@ void smoke_entry(const char *ssid, const char *pwd)
     wm_soc_memory[0].mem_name = "PSRAM";
     wm_soc_memory[1].size_in_bytes = 0x1F000u - 4u;
 
-    /* v176：PMK 预算挪到【堆初始化之后】。原 v159 放在 smoke_entry 顶部，
-     * PBKDF2 的 4096 轮 HMAC 首次 hash_init 在 wm_heap_init 之前就触发早期
-     * 分配 → 落到未初始化的 layout[0]（heap.end==NULL）→ 断言刷屏 +
-     * "dt: mem not enough" → DT/堆子系统半坏 → 后续 WDT/线程集体消失。
-     * （今日"连接稳定性变差"的回归根因：v159 自身。） */
+    rt_kprintf("[smk] 0 soc_init\n");
+    soc_init();
+
+    /* v176c：PMK 预算挪到 soc_init【之后】——实锤链：预算跑早了会让
+     * pbkdf2 的 hash_init → hfix_dt_get → SDK wm_dt_get_device_by_name
+     * → dt_add_device(惰性注册,malloc×2) 在 wm_heap_init 之前踩未初始化
+     * 堆（heap.end=NULL）→ 断言风暴 + dt 注册失败（DT 子系统半坏）。
+     * soc_init 之后：堆就绪 + DT 已 auto_init 建好，查询直接命中链表，
+     * 零分配、零断言。 */
     if (g_conn_ssid[0] && g_conn_pwd[0]) {
         extern int pbkdf2_sha1(const char *passphrase, const unsigned char *ssid,
                                unsigned int ssid_len, int iterations,
@@ -717,14 +721,9 @@ void smoke_entry(const char *ssid, const char *pwd)
                 hx[k * 2 + 1] = hc[g_forced_pmk[k] & 0xf];
             }
             hx[64] = 0;
-            rt_kprintf("[pmk] precomputed(after-heap) ssid=%s pmk=%s\r\n", g_conn_ssid, hx);
+            rt_kprintf("[pmk] precomputed(after-soc) ssid=%s pmk=%s\r\n", g_conn_ssid, hx);
         }
     }
-
-    /* step 0：官方 soc_init 等价——wm_heap_init + 组件 init0 段遍历 +
-     * wm_log_port_init(g_log_uart，否则 __assert_fail 文本被吞) + cxx + log */
-    rt_kprintf("[smk] 0 soc_init\n");
-    soc_init();
     rt_kprintf("[smk] 0.5 log_port_init\n");
     wm_log_port_init();
 
