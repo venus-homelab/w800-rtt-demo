@@ -10,6 +10,7 @@
  * 串口命令（裸 bt_str 轮询通道，115200）：
  *   ver             打印版本
  *   upd:<size>      串口自升级：xmodem-1k 收 ota 镜像写 app_ota 区并自搬重启
+ *   dbg [status|log|sys|echo|sha1|pmk|smk]   pmk=切PMK注入; smk=切[smk]日志(默认关)
  *   wifi scan       只装配不连，跑扫描探针
  *   wifi info       网络信息探针（IP/MAC/中断分层诊断）
  *   wifi mqtt       直连 broker 发 discovery + 温度
