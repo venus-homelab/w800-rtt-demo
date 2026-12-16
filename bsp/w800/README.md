@@ -523,3 +523,36 @@ pmktest                    # PBKDF2 自拍（blob 版 vs 手搓版）
 - WDT 30s 复位（4 条待查方向）
 - 连接若干轮后 SDK 线程集体消失（th 只剩 ota/led/main，nm 卡 state=1）
 - SDK 依赖精简（MQTT 通后执行：砍 libmqtt/mbedtls 等）
+
+---
+
+## v0.4.x：路由器 AP 崩溃根治（2026-12-16 深夜，tag v0.4.0/v0.4.1）
+
+### 病根（一句话）
+**tcpip_thread 栈太小**。AP 流量（ARP/DHCP 广播/pbuf 链）远大于手机
+热点，lwip 端口 sys_arch 的 tcpip 线程深调用把栈踩进相邻堆（memp 池
+在堆上）→ 指针错乱 → 表现为：
+- `[ASSERT] L253 tcpip_thread_handle_msg`（memp 消息 type 越界）
+- `[ASSERT] L365 do_memp_free_pool memp_free: mem properly aligned`
+- 更早的 `X 00000000` 崩溃（栈被踩后跳 NULL）
+**手机热点流量轻 → 同密码全程正常**——历史所有"同密码热点不崩"的
+终极解释。v181 试过 wpa 栈翻倍无效；最后 tcpip* 任务强制 24K 栈根治。
+
+### 侦察工具（可复用）
+| 版本 | 工具 | 用途 |
+|---|---|---|
+| v183 | **console 行级黑匣子**（drv_uart.c `bb_put`）| uart_putc 是 rt_kprintf 的最终出口；旁路攒 12 行环形缓冲，X 崩时逐字 dump → **崩前最后日志直接可见**（本次抓 L253 的关键）|
+| v184 | **mbox 非法消息拦截**（sys_arch_rtt.c fetch 侧）| 合法 type=1..7，越界即 dump 4 字+丢弃（type 值本身定罪：8=deinit 竞态 / 随机=结构体被踩）|
+| v186 | `[smk]` 默认关 + `dbg smk` 开 | boot 只剩 [conn]/[I]/[F] 关键行；DHCP 全程 2.7s（"慢"也原是踩踏病征）|
+
+### 战果
+- AP `xiaomi_103_301`（小米路由 WPA2）：**is connected → sta got ip
+  (192.168.31.166) → 静置 2min+轮询 5 轮零 X/零断言/零掉线**，
+  路由器设备列表可见。
+- 全部命令默认无噪声；`dbg pmk`/`dbg smk`/`dbg echo` 保持实验开关。
+
+### 遗留（接 TODO-wifi.md）
+- **ft 区 tx_gain 全 0xFF**（app 覆盖 ft 分区）：近距离无感，远距离/
+  功率敏感场景需 wrap `wm_ft_get_tx_gain` 填默认值。
+- OTA 自升级链路损坏较久（用户明天优先修）。
+- 远程开关 LED 移植（neptune-temp-node 旧功能）。
