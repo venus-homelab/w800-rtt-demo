@@ -8,6 +8,7 @@
 
 #define LOG_TAG "heap"
 #include "wm_log.h"
+extern int rt_kprintf(const char *fmt, ...);
 
 #define HEAP_PROTECT_DISABLE_INTR 1
 
@@ -139,8 +140,8 @@ static void *heap_alloc(wm_memory_layout_t *memory, size_t wanted_size, wm_heap_
         /* v176-dbg：定位“堆未初始化就分配”的调用方 */
         void *ra = __builtin_return_address(0);
         void *ra2 = __builtin_return_address(1);
-        wm_printf_direct("[heap!] layout %s heap.end=NULL caller=%p/%p\r\n",
-                         memory->mem_name ? memory->mem_name : "?", ra, ra2);
+        rt_kprintf("[heap!] layout %s heap.end=NULL caller=%p/%p\r\n",
+                   memory->mem_name ? memory->mem_name : "?", ra, ra2);
     }
     HEAP_ASSERT(memory->heap.end != NULL);
 
