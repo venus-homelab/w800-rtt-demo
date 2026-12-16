@@ -417,32 +417,6 @@ static void ota_cmd_exec(const char *line)
         const char *pwd  = "<test-ap-password>";
         char *p = (char *)line + 4;            /* 跳过 "wifi" */
         while (*p == ' ') p++;
-        /* v164：`wifi mqtt [uri]` 短路——若已 GOT_IP(4) 绝不重连（用户实测：
-         * 已连接状态下重走连接流程 = 状态机冲突/断言风暴）。未连接才先连。 */
-        if (strncmp(p, "mqtt", 4) == 0) {
-            extern int wm_nm_get_wifi_station_state(void);
-            extern char g_broker_uri[];
-            const char *u = p + 4;
-            int st = wm_nm_get_wifi_station_state();
-            while (*u == ' ') u++;
-            if (*u) {
-                unsigned int i = 0;
-                while (u[i] && i < 127) { g_broker_uri[i] = u[i]; i++; }
-                g_broker_uri[i] = 0;
-            }
-            if (st != 2 && st != 4) {
-                bt_str("\r\n[wifi] not connected -> connect first\r\n");
-                smoke_entry(ssid, pwd);
-            } else {
-                bt_str("\r\n[wifi] already connected, mqtt only\r\n");
-            }
-            {
-                extern void mqtt_probe(void);
-                bt_str("\r\n[wifi] mqtt_probe\r\n");
-                mqtt_probe();
-            }
-            return;
-        }
         if (strncmp(p, "scan", 4) == 0) {      /* 先判 scan（p 已跳过空格） */
             bt_str("\r\n[wifi] scan_probe\r\n");
             scan_probe();
@@ -452,25 +426,6 @@ static void ota_cmd_exec(const char *line)
             extern void netinfo_probe(void);
             bt_str("\r\n[wifi] netinfo_probe\r\n");
             netinfo_probe();
-            return;
-        }
-        if (strncmp(p, "mqtt", 4) == 0) {      /* Phase5: MQTT 直连冒烟 */
-            extern void mqtt_probe(void);
-            extern char g_broker_uri[];
-            const char *u = p + 4;
-            while (*u == ' ') u++;
-            if (*u) {                          /* v162：mqtt <uri> 先设地址 */
-                unsigned int i = 0;
-                while (u[i] && i < 127) {
-                    g_broker_uri[i] = u[i]; i++;
-                }
-                g_broker_uri[i] = 0;
-                bt_str("\r\n[wifi] broker=");
-                bt_str(g_broker_uri);
-                bt_str("\r\n");
-            }
-            bt_str("\r\n[wifi] mqtt_probe\r\n");
-            mqtt_probe();
             return;
         }
         if (*p) {                              /* 有参数：wifi <ssid> <pwd> */

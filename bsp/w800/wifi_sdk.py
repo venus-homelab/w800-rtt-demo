@@ -138,7 +138,7 @@ BLOB_LIBS = ['libmacsw.a', 'libwpas.a', 'libcontroller.a', 'librf.a']
 EX_LIBS = [
     'wm_wifi/libwm_wifi.a', 'wm_nvs/libwm_nvs.a',
     'wm_net_manager/libwm_net_manager.a', 'wm_netif_mgr/libwm_netif_mgr.a',
-    'wm_soc/libwm_soc.a', 'mqtt/libmqtt.a',
+    'wm_soc/libwm_soc.a',   # v173: SDK MQTT(libmqtt.a) 已砍——自搓 mqttc 替代（用户指示）
     'wm_heap/libwm_heap.a', 'wm_hal/libwm_hal.a', 'wm_ft_param/libwm_ft_param.a',
     'wm_event/libwm_event.a', 'wm_dt/libwm_dt.a', 'wm_debug/libwm_debug.a',
     'wm_common/libwm_common.a', 'wm_log/libwm_log.a',
