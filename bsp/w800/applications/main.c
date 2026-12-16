@@ -134,6 +134,52 @@ static char ota_stack[8192];
  * 都装不下，溢出分支还 cmd_pos=0 清零 ⇒ 前半截被吃、尾巴残字节变幽灵命令
  * （[cmd] ? 83 实锤）。128B 够任何 URI/参数组合。 */
 static char cmd_line[128];
+
+/* v174：WDT 咬人前的现场取证。ota 主循环每轮刷 g_ota_loop_tick；看守线程
+ * （线程上下文，绝不在 ISR 里打印——v20 教训：bt_putc 的 psrclr 在 ISR 内
+ * 切中断会腐化 RTT 嵌套计数）每秒检查：连续 25s 无心跳且 WDT 在岗 ⇒ 打
+ * ota 线程 stat/sp + 线程表快照。一次性（打完后需复位重来）。 */
+volatile unsigned int g_ota_loop_tick = 0;
+static rt_thread_t g_ota_tcb = RT_NULL;
+static unsigned char g_wdt_reported = 0;
+
+static void th_dump_all(void);
+
+static void wdt_watch_entry(void *arg)
+{
+    extern volatile unsigned char g_ota_busy;
+    (void)arg;
+    while (1) {
+        rt_thread_mdelay(1000);
+        if (g_wdt_reported) continue;
+        if (rt_tick_get() - g_ota_loop_tick < 25000u) continue;
+        /* 25s 没心跳了——ota 线程卡死/被埋。取证。 */
+        g_wdt_reported = 1;
+        bt_str("\r\n[wdt!] ota loop stalled ");
+        bt_num(rt_tick_get() - g_ota_loop_tick);
+        bt_str("ms - 抓现场\r\n");
+        if (g_ota_tcb) {
+            bt_str("[wdt!] ota stat=");
+            bt_num((unsigned)g_ota_tcb->sched_thread_ctx.stat);
+            bt_str(" sp=");
+            bt_hex((unsigned int)(rt_uintptr_t)g_ota_tcb->sp);
+            bt_str("\r\n");
+            {
+                unsigned int *q = (unsigned int *)g_ota_tcb->sp;
+                int i;
+                for (i = 0; i < 8; i++) {
+                    bt_str("[wdt!] sp+");
+                    bt_hex(i * 4);
+                    bt_str(": ");
+                    bt_hex(q[i]);
+                    bt_str("\r\n");
+                }
+            }
+        }
+        /* 线程表快照（复用 th 的实现） */
+        th_dump_all();
+    }
+}
 static unsigned int cmd_pos = 0;
 
 /* 不赌 csky minilibc 的 strcmp：3 行自写 */
@@ -698,33 +744,9 @@ static void ota_cmd_exec(const char *line)
             bt_str("\r\n");
             return;
         }
-        {
-            static const char *const known[] = {
-                "ota", "tshell", "led", "idle", "rfk", "uart0_rx",
-                "tcpip_thread", "wm_nm", "event", "macsw",
-                "wpa_supplicant", "main", RT_NULL
-            };
-            for (i = 0; known[i] != RT_NULL; i++) {
-                rt_thread_t t = rt_thread_find((char *)known[i]);
-                if (t == RT_NULL) {
-                    bt_str("  ---- ");
-                    bt_str(known[i]);
-                    bt_str(": (none)\r\n");
-                } else {
-                    th_dump_one(known[i], t);
-                }
-            }
-            {
-                extern volatile unsigned int g_assert_cnt;
-                extern volatile unsigned int g_heap_assert_skips;
-                extern void bt_num(unsigned int v);
-                bt_str("  ---- asserts=");
-                bt_num(g_assert_cnt);
-                bt_str(" heap_skips=");
-                bt_num(g_heap_assert_skips);
-                bt_str("\r\n  ---- done\r\n");
-            }
-        }
+        th_dump_all();
+    } else if (0) {
+
     } else {
         bt_str("\r\n[cmd] ? ");
         bt_str(line);
@@ -736,6 +758,37 @@ static void ota_cmd_exec(const char *line)
  * stat: 0=INIT 1=CLOSE 2=READY 3=RUNNING 4+=SUSPEND；used=stack_top-sp。
  * 注：RT-Thread 5.x 的优先级在 per-CPU scheduler context 里，struct rt_thread
 n * 没有该字段，故不打印优先级（要看得上 finsh 的 ps）。 */
+/* v174：从 th 命令里拆出的全量线程 dump（看守线程复用） */
+static void th_dump_all(void)
+{
+    static const char *const known[] = {
+        "ota", "tshell", "led", "idle", "rfk", "uart0_rx",
+        "tcpip_thread", "wm_nm", "event", "macsw",
+        "wpa_supplicant", "main", "mqttp", "mqttc", RT_NULL
+    };
+    int i;
+    for (i = 0; known[i] != RT_NULL; i++) {
+        rt_thread_t t = rt_thread_find((char *)known[i]);
+        if (t == RT_NULL) {
+            bt_str("  ---- ");
+            bt_str(known[i]);
+            bt_str(": (none)\r\n");
+        } else {
+            th_dump_one(known[i], t);
+        }
+    }
+    {
+        extern volatile unsigned int g_assert_cnt;
+        extern volatile unsigned int g_heap_assert_skips;
+        bt_str("  ---- asserts=");
+        bt_num(g_assert_cnt);
+        bt_str(" heap_skips=");
+        bt_num(g_heap_assert_skips);
+        bt_str("\r\n  ---- done\r\n");
+    }
+}
+
+
 static void th_dump_one(const char *name, rt_thread_t t)
 {
     unsigned int top  = (unsigned int)(rt_uintptr_t)t->stack_addr + (unsigned int)t->stack_size;
@@ -906,7 +959,9 @@ static void ota_entry(void *param)
 
     bt_mark('O');                       /* ota 线程被调度到 */
 
+    g_ota_tcb = rt_thread_self();       /* v174：看守用 */
     while (1) {
+        g_ota_loop_tick = rt_tick_get();   /* v174：每轮刷心跳节拍 */
         /* v167c：整循环重写（v167/v167b 踩坑记录）：
          *  ①空闲轮询 10ms → 1ms：W800 RX FIFO 仅 16 字节，10ms 节拍下主机
          *    突发写入在第一次轮询前就溢出丢尾字节（含换行）⇒ 命令不执行；
