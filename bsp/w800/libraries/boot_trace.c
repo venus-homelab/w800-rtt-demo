@@ -16,6 +16,7 @@
  *  Z=temp_rtt main() 第一行
  */
 #include <stdint.h>
+#define BB_LINES_V 12
 /* v35：bt_mark 的 X 分支要引用 RTT 内核的 from/to/switch 全局变量，
  * 用 rtthread.h 的类型声明（本文件 historically 只用 stdint.h——它在 reset
  * 早期（bss 清零前）也会被调，所以不能 include rtthread.h 全文）；
@@ -130,6 +131,21 @@ void bt_mark(char c)
                     bt_putc('b'); bt_putc('0' + (bi % 10));
                     bt_putc('=');
                     bt_hex(q[bi]);
+                }
+                bt_putc('\r'); bt_putc('\n');
+            }
+            /* v183: console 行级黑匣子——崩前最后 N 行日志（断点用） */
+            {
+                extern char bb_buf[12][100];
+                extern volatile unsigned int bb_line, bb_col;
+                int li;
+                for (li = 0; li < 12; li++) {
+                    unsigned int idx = (bb_line + li) % 12;
+                    char *lp = bb_buf[idx];
+                    bt_putc('\r'); bt_putc('\n');
+                    bt_putc('B'); bt_putc('0' + li);
+                    bt_putc(':');
+                    if (lp) { while (*lp) bt_putc(*lp++); }
                 }
                 bt_putc('\r'); bt_putc('\n');
             }

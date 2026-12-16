@@ -51,8 +51,33 @@ static rt_err_t uart_control(struct rt_serial_device *serial, int cmd, void *arg
     return RT_EOK;
 }
 
+/* ============ v183：console 行级黑匣子（X 崩时 dump 最后 N 行） ============
+ * 纯旁路：uart_putc 是 rt_kprintf/console 的最终出口，所有日志经此。
+ * 攒成行存 12×100 环形缓冲；bt_mark('X') 崩时逐字 bt_putc 打出
+ * （只读静态数组，无新调用、无递归、不改变原输出路径）。
+ * 解决“X 崩时栈被覆盖无法回溯”的盲区——直接看崩前最后一轮日志。 */
+#define BB_LINES 12
+#define BB_LEN   100
+char bb_buf[12][100];
+volatile unsigned int bb_line;
+volatile unsigned int bb_col;
+
+void bb_put(char c)
+{
+    if (c == '\n' || c == '\r') {
+        if (bb_col) {
+            bb_buf[bb_line][bb_col] = 0;
+            bb_line = (bb_line + 1) % BB_LINES;
+            bb_col = 0;
+        }
+        return;
+    }
+    if (bb_col < BB_LEN - 1) bb_buf[bb_line][bb_col++] = c;
+}
+
 static int uart_putc(struct rt_serial_device *serial, char c)
 {
+    bb_put(c);
     uint32_t guard = 2000u;
 
     RT_UNUSED(serial);
