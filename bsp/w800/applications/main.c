@@ -130,7 +130,10 @@ static struct rt_thread ota_thread;
  * 的"hw_sleep 死等"实为线程已死）。8KB 对齐官方 wpa task 6KB 量级。 */
 static char ota_stack[8192];
 
-static char cmd_line[32];
+/* v168：命令行缓冲 32→128。原 32B 连 "wifi mqtt mqtt://x.x.x.x:1883"（35B）
+ * 都装不下，溢出分支还 cmd_pos=0 清零 ⇒ 前半截被吃、尾巴残字节变幽灵命令
+ * （[cmd] ? 83 实锤）。128B 够任何 URI/参数组合。 */
+static char cmd_line[128];
 static unsigned int cmd_pos = 0;
 
 /* 不赌 csky minilibc 的 strcmp：3 行自写 */
@@ -862,9 +865,9 @@ static void ota_entry(void *param)
                 }
                 if (cmd_pos < sizeof(cmd_line) - 1) {
                     cmd_line[cmd_pos++] = (char)c;
-                } else {
-                    cmd_pos = 0;
                 }
+                /* v168：溢出不再清零（那会把已敲大半条的命令吃掉、尾巴变成
+                 * 幽灵命令——[cmd] ? 83 实锤）。超长 simply 截断即可。 */
             }
             g_hb_ota = 1;                       /* G-18：命令通道心跳（每轮续） */
             if (drained == 0) {
