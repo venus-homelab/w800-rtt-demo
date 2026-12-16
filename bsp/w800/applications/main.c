@@ -874,7 +874,12 @@ static void ota_entry(void *param)
             if ((beats % 100) == 0) {
                 bt_mark('N');               /* 2026-12-10 A/B：纯 mark 去 fifo_snapshot */
             }
-                        rt_thread_mdelay(10);       /* 轮询节拍 + 让出 CPU */
+                        /* v167b：空闲轮询 10ms→1ms。W800 RX FIFO 仅 16 字节，
+                         * 10ms 节拍下主机突发写入（pyserial 一次性灌命令）在
+                         * 第一次轮询前就溢出丢尾字节（含换行）⇒ 命令不执行。
+                         * 人手敲（字节间隔 >10ms）无此问题，故一直没暴露。
+                         * 1ms 节拍 = 两次轮询间至多 ~11 字节，16B FIFO 兜得住。 */
+                        rt_thread_mdelay(1);
                         continue;
                     }
                     break;                          /* 抽干完成 */
