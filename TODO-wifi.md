@@ -269,3 +269,36 @@ PMK 预算(v159)
 - 烧录实测：ver / dbg status / wifi info 三条命令全部**零噪声**，输出干净。
 - 注：设备重启后 nm state=0 不自动重连（正常，手动 `wifi <ssid> <pwd>` 连）；
   `[F] wl_inited=23232323` 是连接前常态毒值签名（TODO 有记），连后转正。
+
+---
+
+## v180（2026-12-16 夜）：X 风暴栈回溯 + AP 连接崩溃新线索
+
+### 复现
+复位 → `wifi xiaomi_103_301 <pwd>`（小米路由，确认 WPA2、2.4G only、无 PMF）
+→ `nm start ret=0` / `state=1` → **X 00000000 崩溃**（手机热点同流程正常）。
+
+### X 现场（v180 栈回溯）
+```
+X 00000000/08000000
+sp=0x2001b26c frm=0x20016698 to=0x20018778 sw=0x00000000
+b1=0x20009bec  ┐
+b4=0x20009c18  ├ libwm_hal.a(wm_hal_dma.c.obj) 的 .bss
+b6=0x0800f75e  = Default_Handler+6（自身，非调用链）
+b9~b11=0x36363636  ★ "6666" 重复 = 栈已被踩烂
+```
+### 结论
+- 崩在 **wpa_supplicant 线程**（sp 在其栈域 0x2001xxxx）；
+- 栈返回链被 "6666" 覆盖——腐化签名，反查无效；
+- **栈上有 DMA 驱动 bss 指针（hal_dma_ch_list 一带）** → 与 v62 历史毒源
+  （野指针 0x20009de0/0x20009df0 同区）呼应。
+- 方向：macsw DMA 收发关联/认证帧的路径（AP beacon 更复杂/帧更大 →
+  DMA 描述符/链表踩踏 → EPC=0）。
+
+### 待办
+1. DMA 路径深挖：wm_hal_dma 的 channel list 结构 + macsw 的 rx desc 使用；
+   或对比手机热点与 AP 的 scan entry 大小（`wifi scan` 输出加 entry 字节数）。
+2. 临时绕过：手机热点可正常连（v0.3.0 实证 MQTT 全通），路由器 AP 作为
+   遗留问题。
+3. SSID 带 `_` / 密码带字母曾为用户怀疑点——已排除：X 崩在 wpa 线程与
+   IE/DMA 路径，与 SSID/密码内容无关（同机同密码换热点即好）。
