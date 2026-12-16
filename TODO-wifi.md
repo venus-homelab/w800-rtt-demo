@@ -154,3 +154,31 @@
 ### 当日战果清单（用户实测确认）
 - v165 断言风暴根治、v166 MQTT 独立线程、v167 系列 RX FIFO/心跳/WDT 修复、
   v168 命令行缓冲扩容（长命令 usable）、v171 MQTT 全通。
+
+---
+
+## SDK 瘦身战报（2026-12-16，v173 系列）
+
+### 已砍（1 刀成功）
+| 库 | 结果 | 备注 |
+|---|---|---|
+| **libmqtt.a**（SDK MQTT 客户端） | ✅ **砍掉 -175KB**（676K→501K） | 自搓 `mqttc` 替代；smoke_entry 142 行 blob 代码清光；WiFi 实测通过 |
+
+### 砍不动（逐一实测 undefined reference，依赖关系如下）
+| 库 | 砍失败的引用方 |
+|---|---|
+| libmbedtls | wpa_supplicant/port/crypto_freertos.c（mbedtls_mpi_*） |
+| libcontroller | 能链过但只省 528B——whole-archive 大头不在这，**不值当冒 WiFi 核心风险，主动回退** |
+| libwm_debug | wm_set_reboot_reason（WDT 复位原因链） |
+| libwm_ft_param | wm_ft_get_tx_gain / wm_ft_param_init（wm_wifi_init 调，射频 tx_gain） |
+| libwm_nvs | wm_nvs_init |
+| libwm_netif_mgr | wm_netif_get_netif（netinfo_probe 用） |
+| libwm_soc | soc_init / wm_log_port_init / wm_soc_memory |
+| libwm_dt | wm_dt_auto_init_device |
+| libwm_event | wm_dt_auto_init_device（wm_dt 的依赖） |
+| libpartition_table | wm_partition_table_init |
+
+### 结论
+- **EX_LIBS 里除 libmqtt 外全部是 WiFi 必需**（链接器用 undefined reference 投票）。
+- 瘦身主线已到头；下一步空间优化方向：flash 分区（LittleFS/下载盘）或代码段 GC，
+  不是 SDK 库了。
