@@ -93,6 +93,18 @@ void vPortExitCritical(void)  { rt_exit_critical();  }
 #define SMK_WDT_INTCLR (*(volatile unsigned int *)(SMK_WDT_BASE + 0x0Cu))
 #define SMK_WDT_LOAD30 (2400000000u)   /* 30s × 80MHz */
 volatile unsigned char g_hb_g8w = 0, g_hb_ota = 0, g_ota_busy = 0;
+
+/* v175：WDT 抓现行三件套。
+ * ① g_wdt_pending：tick ISR 发现"距上次喂狗 >20s"置位（ISR 里零打印——
+ *    v20 教训 bt_* 在 ISR 里开会踩中断嵌套），看守线程见标志打现场；
+ * ② g_irq_off_max：临界区关中断最长时长（tick 采样）。若 tick 能跑但
+ *    喂狗间隔爆了 ⇒ 源头在"没人置 hb"（ota 埋了/失效）；若 g_irq_off_max
+ *    接近 20s+ ⇒ 源头是"临界区把中断关死"（tick 都被挡住）。*/
+volatile unsigned char g_wdt_pending = 0;
+volatile unsigned int g_wdt_gap = 0;
+volatile unsigned int g_crit_enter_tick = 0;   /* v175：临界区进入 tick（0=不在临界区） */
+volatile unsigned int g_irq_off_max = 0;
+volatile unsigned int g_irq_off_now = 0;   /* 采样瞬间的连续未喂 tick 数 */
 /* G-53 r10：忙轮询饿鬼探测的线程指针缓存（task_create 登记/tick 采样） */
 static struct rt_thread *smk_probe_macsw, *smk_probe_wpa;
 extern volatile unsigned int g_conn_t0;   /* r20：tick 里 busy 超时判定用（smoke_entry 定义） */
@@ -249,6 +261,13 @@ void wdt_tick_feed(void)
     if (g_hb_ota || g_ota_busy) {
         g_hb_ota = 0;
         wdt_feed_full();
+        g_wdt_gap = 0;
+    } else {
+        g_wdt_gap++;
+        g_irq_off_now = g_wdt_gap;
+        if (g_wdt_gap > g_irq_off_max) g_irq_off_max = g_wdt_gap;
+        if (g_wdt_gap > 20000u && !g_wdt_pending)   /* 20s 没喂：留证（ISR 只置位） */
+            g_wdt_pending = 1;
     }
     /* G-53 r10：饿鬼探测（tick 中断零饿死依赖）。每 100 tick（100ms）打
      * macsw/wpa 线程状态字符：A/D/E = INIT/RUNNING/SUSPEND（'A'+stat&0xF）。
@@ -1136,8 +1155,16 @@ bool wm_os_internal_timer_active(wm_os_timer_t timer)
 uint32_t wm_os_internal_get_time(void)    { return (uint32_t)rt_tick_get(); }
 uint32_t wm_os_internal_get_time_ms(void) { return (uint32_t)rt_tick_get_millisecond(); }
 
-void wm_os_internal_set_critical(void)    { rt_enter_critical(); }
-void wm_os_internal_release_critical(void){ rt_exit_critical(); }
+void wm_os_internal_set_critical(void)
+{
+    if (g_crit_enter_tick == 0) g_crit_enter_tick = rt_tick_get();
+    rt_enter_critical();
+}
+void wm_os_internal_release_critical(void)
+{
+    rt_exit_critical();
+    g_crit_enter_tick = 0;
+}
 
 /* v165：RTT 的 RT_DEBUG_SCHEDULER_AVAILABLE（sem_take/mutex_take/event_recv/
  * mb/mq_send_wait/recv 都有）在【rt_critical_level()!=0】时断言

@@ -148,16 +148,34 @@ static void th_dump_all(void);
 static void wdt_watch_entry(void *arg)
 {
     extern volatile unsigned char g_ota_busy;
+    extern volatile unsigned char g_wdt_pending;
+    extern volatile unsigned int g_irq_off_max;
+    extern volatile unsigned int g_crit_enter_tick;
     (void)arg;
     while (1) {
         rt_thread_mdelay(1000);
         if (g_wdt_reported) continue;
-        if (rt_tick_get() - g_ota_loop_tick < 25000u) continue;
-        /* 25s 没心跳了——ota 线程卡死/被埋。取证。 */
+        /* v175：判据换成 ISR 置的 pending（距上次喂狗 >20s）——独立于
+         * ota 线程活性（v174 教训：ota 和看守同源受害时判据失效）。 */
+        if (!g_wdt_pending) continue;
         g_wdt_reported = 1;
-        bt_str("\r\n[wdt!] ota loop stalled ");
-        bt_num(rt_tick_get() - g_ota_loop_tick);
-        bt_str("ms - 抓现场\r\n");
+        bt_str("\r\n[wdt!] WDT 20s 未喂 - 抓现场\r\n");
+        bt_str("[wdt!] irq_off_max=");
+        bt_num(g_irq_off_max);
+        bt_str("ms 临界区进入tick=");
+        bt_num(g_crit_enter_tick);
+        bt_str(" now=");
+        bt_num(rt_tick_get());
+        bt_str("\r\n");
+        if (rt_tick_get() - g_ota_loop_tick < 25000u) {
+            bt_str("[wdt!] ota loop 仍活（gap=");
+            bt_num(rt_tick_get() - g_ota_loop_tick);
+            bt_str("ms）⇒ ota 没埋，查 set_critical 关中断路径\r\n");
+        } else {
+            bt_str("[wdt!] ota loop stalled ");
+            bt_num(rt_tick_get() - g_ota_loop_tick);
+            bt_str("ms - ota 线程被埋\r\n");
+        }
         if (g_ota_tcb) {
             bt_str("[wdt!] ota stat=");
             bt_num((unsigned)g_ota_tcb->sched_thread_ctx.stat);
