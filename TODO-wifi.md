@@ -208,3 +208,53 @@
 3. 兜底：把 wdt_feed_full 的调用点在 ISR 里做得极小（已是），并给
    wm_osal_rtt.c 的 set_critical 路径加"关中断最长时长"计数（tick ISR
    采样，超 1s 报警）——直接量化"临界区关死"假设。
+
+---
+
+## 🏆 2026-12-16 夜：稳定性回归真凶找到并修复（v176 系列）
+
+### 根因（用户记忆启发："改过堆大小" → 方向正确，机制更绕）
+**我自己昨天加的 PMK 预算（v159）放错了位置**——放在 smoke_entry 最顶部，
+跑在 `wm_heap_init` 之前：
+
+```
+PMK 预算(v159)
+  → pbkdf2_sha1 → hash_init
+  → hfix_dt_get 第一行调 SDK 的 wm_dt_get_device_by_name("hash")
+  → ★该函数是【惰性注册】：链表未命中就 dt_add_device(table_entry,true)
+    （malloc×2：wm_dt_device_t + wm_device_t）
+  → 此刻 wm_heap_init 未跑 → layout[0]/[1] heap.end 全 NULL
+  → 断言风暴(heap.end!=NULL)×4 + "dt: mem not enough"×2
+  → DT 子系统半坏 → 后续 WDT 复位 / SDK 线程集体消失 / "连一次就半死"
+```
+
+### 证据链（实证非猜）
+1. 启动日志断言刷屏 ×4 + dt mem not enough ×2（v175 trace 抓到）
+2. v176b 加 `[heap!]` caller 定位打印（rt_kprintf——wm_printf_direct 早期
+   通道未初始化不输出，踩过一次）直接点名 **caller=dt_add_device+0x14**
+3. 读 SDK 源码确认 `wm_dt_get_device_by_name` 第 4 步 = dt_add_device（惰性）
+4. 正常路径：soc_init 期间 auto_init 先把设备建好 → 之后查询直接命中链表、
+   零分配。预算挪到 soc_init 后即复此正常路径。
+
+### 修复效果（v176c 实测）
+| 指标 | v176b（挪前） | v176c（soc_init 后） |
+|---|---|---|
+| 堆断言 | 4 条 | **0** |
+| dt mem not enough | 2 次 | **0** |
+| 连接 | 时好时坏 | 一把连上 |
+| 6 轮压测 | 第2轮半死 | 零死亡（幂等闸门正常工作） |
+
+### 其他今日实锤
+- **boot reason=98 是 WDT 复位特征**：98 不在 SDK reboot_reason 枚举
+  (0/1/2/3/4/5) 里 = WDT 中断未挂无人写原因字节。用户"看到 WDT"一直正确。
+- **v174→v177 WDT 看守白忙三轮的根因**：只写 entry 函数忘了
+  rt_thread_create+startup（v178 已修，th 可见 wdt_watch stat=4）。
+  教训入 AGENTS.md："插桩代码三查"第一条=代码≠在跑。
+- 教训：观测/预计算代码【放错启动时序】= 把 latency 变成 correctness bug
+  （PBKDF2 早跑 2 秒代价小，但它触发的惰性注册踩未初始化堆代价极大）。
+
+### 待办（下轮）
+- 设备复位后跑 5 分钟静置 + 低频轮询（30s 一次的 wifi info 本身就是压力源，
+  别边查边杀），确认稳定性回归。
+- wdt_watch 已在岗，下次真死时双判据（ISR pending OR ota 停滞 25s）应能
+  抓到现场。
