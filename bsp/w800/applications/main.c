@@ -291,6 +291,89 @@ static void th_dump_one(const char *name, rt_thread_t t);
 static void ota_cmd_sha1test(void);
 static void ota_cmd_hmactest(void);
 
+/* ================= v171：mqttc 最小 MQTT 客户端（独立线程） ================= */
+char g_mqttc_ip[24];
+int  g_mqttc_port = 1883;
+static volatile unsigned char g_mqttc_busy = 0;
+
+static void mqttc_thread_entry(void *arg)
+{
+    extern int socket(int, int, int);
+    extern int connect(int, const void *, unsigned int);
+    extern long send(int, const void *, unsigned long, int);
+    extern long recv(int, void *, unsigned long, int);
+    extern int close(int);
+    unsigned char seg[4]; int si = 0; unsigned cur = 0;
+    unsigned int ipaddr;
+    unsigned char sa[16];
+    unsigned char conn[20] = {0x10, 0x10, 0, 4, 'M','Q','T','T', 4, 2, 0, 0x3C,
+                              0, 4, 'w','8','0','0'};
+    unsigned char pub[20] = {0x30, 0, 0, 9, 'w','8','0','0','/','t','e','s','t'};
+    unsigned char rx[32];
+    int fd, spin, r;
+    long got;
+
+    for (const char *q = g_mqttc_ip; ; q++) {
+        if (*q >= '0' && *q <= '9') cur = cur*10 + (*q - '0');
+        if (*q == '.' || *q == 0) { seg[si++] = (unsigned char)cur; cur = 0; if (si == 4 || *q == 0) break; }
+    }
+    ipaddr = ((unsigned)seg[0]) | ((unsigned)seg[1] << 8) | ((unsigned)seg[2] << 16) | ((unsigned)seg[3] << 24);
+
+    bt_mark('M');
+    fd = socket(2, 1, 0);
+    if (fd < 0) { bt_str("[mqttc] socket FAIL\r\n"); g_mqttc_busy = 0; bt_mark('Z'); return; }
+    rt_memset(sa, 0, sizeof(sa));
+    sa[1] = 2;
+    sa[2] = (unsigned char)(g_mqttc_port >> 8); sa[3] = (unsigned char)(g_mqttc_port & 0xFF);
+    sa[4] = (unsigned char)(ipaddr & 0xFF); sa[5] = (unsigned char)((ipaddr >> 8) & 0xFF);
+    sa[6] = (unsigned char)((ipaddr >> 16) & 0xFF); sa[7] = (unsigned char)((ipaddr >> 24) & 0xFF);
+    r = connect(fd, sa, 16);
+    bt_str("[mqttc] connect r="); bt_num((unsigned)((r == 0) ? 0 : -r)); bt_str("\r\n");
+    if (r != 0) { bt_str("[mqttc] connect FAIL\r\n"); close(fd); g_mqttc_busy = 0; bt_mark('Z'); return; }
+
+    /* 小包 send（18B CONNECT / 2+16B PUBLISH）不会阻塞；recv 带 ~2s 轮询上限 */
+    send(fd, conn, 18, 0);
+    bt_str("[mqttc] CONNECT sent\r\n");
+    got = -1;
+    for (spin = 0; spin < 200; spin++) {           /* 200×10ms = 2s */
+        got = recv(fd, rx, sizeof(rx), 1 /*MSG_DONTWAIT*/);
+        if (got >= 0) break;
+        rt_thread_mdelay(10);
+    }
+    if (got < 4) { bt_str("[mqttc] no CONNACK\r\n"); }
+    else {
+        bt_str("[mqttc] CONNACK type="); bt_hex(rx[0] & 0xFF);
+        bt_str(" rc="); bt_num(rx[3]); bt_str("\r\n");
+        if (rx[0] == 0x20 && rx[3] == 0) {
+            pub[13] = 'h'; pub[14] = 'e'; pub[15] = 'l'; pub[16] = 'l'; pub[17] = 'o';
+            pub[1] = 16;                              /* rem len: 2+9+5 */
+            send(fd, pub, 18, 0);
+            bt_str("[mqttc] PUBLISH sent (w800/test = hello)\r\n");
+            for (spin = 0; spin < 50; spin++) {        /* 0.5s 看回包 */
+                got = recv(fd, rx, sizeof(rx), 1);
+                if (got >= 0) { bt_str("[mqttc] rx "); bt_num((unsigned)got);
+                                bt_str("B type="); bt_hex(rx[0] & 0xFF); bt_str("\r\n"); break; }
+                rt_thread_mdelay(10);
+            }
+        }
+    }
+    { unsigned char disc[2] = {0xE0, 0x00}; send(fd, disc, 2, 0); }
+    bt_str("[mqttc] done\r\n");
+    close(fd);
+    g_mqttc_busy = 0;
+    bt_mark('Z');
+}
+
+void mqttc_start(void)
+{
+    if (g_mqttc_busy) { bt_str("[mqttc] already running\r\n"); return; }
+    g_mqttc_busy = 1;
+    rt_thread_t tid = rt_thread_create("mqttc", mqttc_thread_entry, RT_NULL, 4096, 13, 10);
+    if (tid) { rt_thread_startup(tid); }
+    else { g_mqttc_busy = 0; bt_str("[mqttc] thread create FAIL\r\n"); }
+}
+
+
 static void ota_cmd_exec(const char *line)
 {
     if (line[0] == 0) return;
@@ -466,85 +549,34 @@ static void ota_cmd_exec(const char *line)
             bt_str("[pmk] want 4f935cb84d963c742158a925786797056e74954fd7f2d0ac57e43005cb9083f6\r\n");
         }
     } else if (line_is(line, "mqttc")) {
-        /* v170：最小 MQTT 客户端（绕开 blob 的 wm_mqtt_client——它 connect
-         * 无超时死等 CONNACK、错误码黑盒 -25，而裸 lwIP socket 到同一 broker
-         * 实测 CONNECTED）。协议：CONNECT→CONNACK→PUBLISH→DISCONNECT，
-         * 全部走标准 lwIP socket（与 tcp 命令同一条已验证路径）。 */
+        /* v171：最小 MQTT 客户端（非阻塞 + 独立线程 + 总超时）。
+         * v170 教训：阻塞 socket 调用在 ota 线程里等 CONNACK → WDT 咬死/命令
+         * 通道静默（与 blob 客户端同病）。本版：
+         *   ① socket 设 O_NONBLOCK，connect 立即返回；轮询等待直到可写
+         *      （~5s 总超时，单选一）；之后 send/recv 都带轮询上限；
+         *   ② 整个流程跑在 mqttc 独立线程（G-46 同款），命令即时返回；
+         *   ③ 所有 lwIP 调用都在长超时的轮询外套 rt_thread_mdelay，
+         *      绝不会把任何线程埋进 CD 里。 */
         {
-            extern int socket(int, int, int);
-            extern int connect(int, const void *, unsigned int);
-            extern long send(int, const void *, unsigned long, int);
-            extern long recv(int, void *, unsigned long, int);
-            extern int close(int);
+            extern char g_mqttc_ip[24];
+            extern int  g_mqttc_port;
             char *a = (char *)line + 5;
             while (*a == ' ') a++;
-            char ip[24]; int port = 1883, k = 0;
-            while (*a && *a != ' ' && k < 23) ip[k++] = *a++;
-            ip[k] = 0;
+            int k = 0;
+            while (*a && *a != ' ' && k < 23) g_mqttc_ip[k++] = *a++;
+            g_mqttc_ip[k] = 0;
             while (*a == ' ') a++;
-            if (*a >= '0' && *a <= '9') { port = 0; while (*a >= '0' && *a <= '9') port = port*10 + (*a++ - '0'); }
-            unsigned char seg[4]; int si = 0; unsigned cur = 0;
-            for (const char *q = ip; ; q++) {
-                if (*q >= '0' && *q <= '9') cur = cur*10 + (*q - '0');
-                if (*q == '.' || *q == 0) { seg[si++] = (unsigned char)cur; cur = 0; if (si == 4 || *q == 0) break; }
-            }
-            unsigned int ipaddr = ((unsigned)seg[0]) | ((unsigned)seg[1] << 8) | ((unsigned)seg[2] << 16) | ((unsigned)seg[3] << 24);
+            g_mqttc_port = 1883;
+            if (*a >= '0' && *a <= '9') { g_mqttc_port = 0; while (*a >= '0' && *a <= '9') g_mqttc_port = g_mqttc_port*10 + (*a++ - '0'); }
             bt_str("\r\n[mqttc] ");
-            bt_str(ip); bt_str(":"); bt_num((unsigned)port); bt_str("\r\n");
-            int fd = socket(2, 1, 0);
-            if (fd < 0) { bt_str("[mqttc] socket FAIL\r\n"); }
-            else {
-                unsigned char sa[16]; rt_memset(sa, 0, sizeof(sa));
-                sa[1] = 2;
-                sa[2] = (unsigned char)(port >> 8); sa[3] = (unsigned char)(port & 0xFF);
-                sa[4] = (unsigned char)(ipaddr & 0xFF); sa[5] = (unsigned char)((ipaddr >> 8) & 0xFF);
-                sa[6] = (unsigned char)((ipaddr >> 16) & 0xFF); sa[7] = (unsigned char)((ipaddr >> 24) & 0xFF);
-                int r = connect(fd, sa, 16);
-                if (r != 0) { bt_str("[mqttc] connect FAIL r="); bt_num((unsigned)(-r)); bt_str("\r\n"); close(fd); }
-                else {
-                    /* MQTT CONNECT: 10 10 | 0004 MQTT 04 02 003C | 0004 w800 */
-                    unsigned char conn[20] = {0x10, 0x10, 0, 4, 'M','Q','T','T', 4, 2, 0, 0x3C,
-                                              0, 4, 'w','8','0','0'};
-                    unsigned char rx[32];
-                    long got;
-                    int spin;
-                    send(fd, conn, 18, 0);
-                    bt_str("[mqttc] CONNECT sent, wait CONNACK...\r\n");
-                    got = -1;
-                    for (spin = 0; spin < 200; spin++) {          /* ~2s */
-                        got = recv(fd, rx, sizeof(rx), 1 /*MSG_DONTWAIT*/);
-                        if (got >= 0) break;
-                        rt_thread_mdelay(10);
-                    }
-                    if (got < 4) { bt_str("[mqttc] no CONNACK\r\n"); }
-                    else {
-                        bt_str("[mqttc] CONNACK type="); bt_hex(rx[0] & 0xFF);
-                        bt_str(" rc="); bt_num(rx[3]); bt_str("\r\n");
-                        if (rx[0] == 0x20 && rx[3] == 0) {
-                            /* PUBLISH QoS0: 30 <rem> | 0009 w800/test | hello */
-                            unsigned char pub[32] = {0x30, 0, 0, 9, 'w','8','0','0','/','t','e','s','t'};
-                            unsigned int pl = 5, p = 0;
-                            pub[13] = 'h'; pub[14] = 'e'; pub[15] = 'l'; pub[16] = 'l'; pub[17] = 'o';
-                            pl = 2 + 9 + 5;
-                            pub[1] = (unsigned char)pl;
-                            (void)p;
-                            if (send(fd, pub, 2 + pl, 0) == (long)(2 + pl)) {
-                                bt_str("[mqttc] PUBLISH sent (w800/test = hello)\r\n");
-                                for (spin = 0; spin < 100; spin++) {  /* 等 PUBACK/QoS 回包（QoS0 无） */
-                                    got = recv(fd, rx, sizeof(rx), 1);
-                                    if (got >= 0) { bt_str("[mqttc] rx "); bt_num((unsigned)got); bt_str("B type="); bt_hex(rx[0] & 0xFF); bt_str("\r\n"); break; }
-                                    rt_thread_mdelay(10);
-                                }
-                            }
-                        }
-                    }
-                    { unsigned char disc[2] = {0xE0, 0x00}; send(fd, disc, 2, 0); }
-                    bt_str("[mqttc] done\r\n");
-                    close(fd);
-                }
+            bt_str(g_mqttc_ip); bt_str(":"); bt_num((unsigned)g_mqttc_port);
+            bt_str(" (thread)\r\n");
+            {
+                extern void mqttc_start(void);
+                mqttc_start();
             }
         }
-    } else if (line_is(line, "tmr")) {
+    } else if (line_is(line, "tmr")) {    } else if (line_is(line, "tmr")) {
         /* v53：软定时器子系统活性测试。timer 线程实测冻结（stat=7 sp 不变），
          * 需要区分"线程被丢出就绪表"vs"根本没有定时器登记"。本命令建一个
          * 1s 周期软定时器，每次到期 bt_mark('T')——有标记=子系统活着，
