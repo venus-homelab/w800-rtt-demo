@@ -734,6 +734,12 @@ static void ota_cmd_exec(const char *line)
                 g_dbg_mask ^= 0x6;   /* bit1|bit2 一起切 */
                 bt_str("\r\n[dbg] sys obs ");
                 bt_str((g_dbg_mask & 0x6) ? "ON\r\n" : "OFF\r\n");
+            } else if (line_is(a, "pmk")) {
+                /* v182：运行时切换 PMK 强制注入（AP 崩溃判定实验） */
+                extern int g_force_pmk;
+                g_force_pmk = !g_force_pmk;
+                bt_str("\r\n[dbg] pmk force ");
+                bt_str(g_force_pmk ? "ON\r\n" : "OFF\r\n");
             } else if (line_is(a, "echo")) {
                 /* v179：bit3=RX 字节回显（0x76 0x65 0x72… + fifo 计数） */
                 g_dbg_mask ^= 0x8;
