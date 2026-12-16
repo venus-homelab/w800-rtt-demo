@@ -120,3 +120,37 @@
   （`tcp` CONNECTED / v170 mqttc 同路径）→ RT-Thread MQTT 包可用。
 - 需要 env/menuconfig 拉包，或手动把包源码放 `bsp/w800/packages/` 走自定义
   SConscript（与 vendor/ 同思路：第三方源码不入库或单独目录+引导脚本）。
+
+---
+
+## 🏆 2026-12-16：MQTT 全通（v171）
+
+### 结果（实测日志）
+```
+[mqttc] connect r=0
+[mqttc] CONNECT sent
+[mqttc] CONNACK type=0x20 rc=0       ← broker 接受
+[mqttc] PUBLISH sent (w800/test = hello)
+[mqttc] done                          ← 命令通道仍活
+```
+
+### 关键认知（推翻两个此前的误判）
+1. **网络回程通**：早先"broker 回复到不了 210.x 网段"的猜测被证伪——
+   CONNACK 正常收到。SDK blob 客户端（wm_mqtt_client）失败是它自己的 bug：
+   connect 无超时死等 CONNACK（v166 实测）、错误码黑盒 -25（SDK 头文件枚举
+   只到 -17，-25 不在表内）。
+2. **命令静默的终极真凶不是 MQTT 而是 cmd_line[32]**（v168）：35 字节的
+   `wifi mqtt mqtt://x.x.x.x:1883` 超容量→溢出分支清零→尾巴变幽灵命令
+   （`[cmd] ? 83` 实锤）。用户的"缓冲队列大小"判断一针定睛。
+
+### MQTT 方案（按用户指示：除 WiFi/蓝牙外不用 SDK 组件）
+- `mqttc <ip> <port>`：自己手搓的最小 MQTT 客户端（标准 lwIP socket，
+  与 `tcp` 命令同一条已验证路径），CONNECT→CONNACK→PUBLISH→DISCONNECT。
+- v170 阻塞版在 ota 线程里吃 WDT → v171 改独立线程 + 非阻塞 + 全轮询超时
+  （G-46 同款架构，命令即时返回）。
+- 后续接 RT-Thread 官方 MQTT 包（paho 移植版）条件已评估：只要 BSD socket，
+  本 BSP 的 liblwip_rtt.a 即提供（RT_USING_LWIP 虽关但 socket 接口实测可用）。
+
+### 当日战果清单（用户实测确认）
+- v165 断言风暴根治、v166 MQTT 独立线程、v167 系列 RX FIFO/心跳/WDT 修复、
+  v168 命令行缓冲扩容（长命令 usable）、v171 MQTT 全通。
