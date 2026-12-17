@@ -1,0 +1,10 @@
+#!/bin/sh
+# post-commit：VERSION 整数+1（为下一轮编译准备）。
+# 语义：编译时读 VERSION=N → 固件 ver=vN（这份代码快照的编号）；
+#       提交完成后 bump → N+1，下一轮编译/提交沿用。
+# 2026-12-17 修复错位：原 pre-commit bump 导致"编译在提交前"的固件
+# 永远标上一轮的号（固件 v203 显示时 VERSION 已 208）。
+f="VERSION"
+[ -f "$f" ] || echo 209 > "$f"
+n=$(cat "$f"); n=$((n+1)); echo "$n" > "$f"
+exit 0
