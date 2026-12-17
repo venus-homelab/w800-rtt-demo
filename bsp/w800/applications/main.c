@@ -618,7 +618,9 @@ static void mqtt_ctrl_start(const char *ip, int port)
     { unsigned int k = 0; while (ip[k] && k < 23) { g_mqttc_ip[k] = ip[k]; k++; } g_mqttc_ip[k] = 0; }
     g_mqttc_port = port;
     g_mqtt_run = 1;
-    rt_thread_t tid = rt_thread_create("mqttctl", mqtt_thread_entry, RT_NULL, 4096, 13, 10);
+    /* v197：栈 4096→8192——v196 实测 mqttctl 线程消失(th: mqttp=(none) 且
+     * run=1)，lwIP socket 首次调用链深（netconn+memp+timer），4K 不够。 */
+    rt_thread_t tid = rt_thread_create("mqttctl", mqtt_thread_entry, RT_NULL, 8192, 13, 10);
     if (tid) { rt_thread_startup(tid); }
     else { g_mqtt_run = 0; bt_str("[mqtt] thread create FAIL\r\n"); }
 }
