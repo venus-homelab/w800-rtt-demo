@@ -784,7 +784,23 @@ static void ota_cmd_exec(const char *line)
         while (*s >= '0' && *s <= '9') { size = size * 10u + (unsigned)(*s - '0'); s++; }
         bt_str("\r\n[ota] upd cmd, size="); bt_num(size); bt_str("\r\n");
         g_ota_busy = 1;                 /* G-18：擦写+传输期 g8w 单保喂狗 */
-        if (size) ota_xmodem_recv(size);
+        if (size) {
+            /* v219（2026-12-18）：OTA×WiFi 竞态修复——erase/写 flash 期间
+             * SDK 线程并发访问 flash 会触发设备重启进 bootloader（v218 实锤：
+             * [xb] 进度 0 条、ACK 弹幕=bootloader 在收块、app 的 xmodem 循环
+             * 一个块都没收到）。upd 前先挂起 station，断开流程走完再接收。 */
+            {
+                extern int wm_nm_stop_wifi_station(void);
+                extern int wm_nm_get_wifi_station_state(void);
+                int st = wm_nm_get_wifi_station_state();
+                int rs = wm_nm_stop_wifi_station();
+                bt_str("[ota] wifi suspend st="); bt_num((unsigned)st);
+                bt_str(" stop ret="); bt_num((unsigned)(rs < 0 ? -rs : rs));
+                bt_str("\r\n");
+                rt_thread_mdelay(800);   /* 断开/去关联流程收尾 */
+            }
+            ota_xmodem_recv(size);
+        }
         g_ota_busy = 0;
     } else if (strncmp(line, "dump ", 5) == 0) {
         unsigned addr = 0; const char *s = line + 5;
