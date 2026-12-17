@@ -354,6 +354,8 @@ static void ota_xmodem_recv(unsigned int total_size)
              * flm_selfcopy_flash 的 RAM VMA，与段内布局无关，永不吃亏。
              * 源=app_ota flash 区，XIP 读+256B RAM 中转，写完内联 WDT 复位。 */
             extern void flm_selfcopy_flash(uint32_t src_flash, unsigned int total);
+            bt_str("[ota] sc call src="); bt_hex(OTA_BASE);
+            bt_str(" tot="); bt_num(total_size); bt_str("\r\n");
             flm_selfcopy_flash(OTA_BASE, total_size);
             bt_str("[ota] selfcopy returned?! halt\r\n");
             while (1) {

@@ -281,11 +281,14 @@ void flm_selfcopy_flash(uint32_t src_flash, unsigned int total)
     uint32_t pa;
     uint32_t erased_up_to = 0u;
 
+    SC_PROG_PH(0xA0);                    /* v191：入口标记 */
     if (total < 65u || total > 700000u) {
+        SC_PROG_PH(0xA1);                /* v191：范围检查失败（值本身定罪）*/
         return;                  /* 2026-12-11: 上限对齐 main.c 700000（app_ota 704KB）
                                   * ——原 400000 是 B案 RAM 缓冲时代的余毒，425KB 固件
                                   * 被挡→函数直接 return→"selfcopy returned?!" 卡死 */
     }
+    SC_PROG_PH(0xA2);                    /* v191：过检，进入自搬主流程 */
     src = (const uint8_t *)(0x08000000u + src_flash);   /* XIP 映射基址 */
     SC_PROG_PH(0x11);
 
