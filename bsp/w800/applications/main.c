@@ -550,6 +550,7 @@ static void mqtt_thread_entry(void *arg)
     int fd, spin, r;
     long got;
     unsigned int tick_last_pub = 0, tick_last_ping = 0, now;
+    unsigned int reconnect = 0;                       /* v212：recv 连续失败计数 */
 
     for (const char *q = g_mqttc_ip; ; q++) {
         if (*q >= '0' && *q <= '9') cur = cur*10 + (*q - '0');
@@ -585,11 +586,20 @@ static void mqtt_thread_entry(void *arg)
     bt_str("[m6]\r\n");                           /* v198：SUBSCRIBE 已发 */
     bt_str("[mqtt] online (sub w800/cmd, telemetry w800/state)\r\n");
     bt_str("[m7]\r\n");                           /* v198：进入主循环 */
+    /* v212：SO_RCVTIMEO 阻塞 recv 替代 MSG_DONTWAIT 轮询。
+     * v211 实锤：MSG_DONTWAIT 路径重复返回同一条 CONNACK（4638 条，而
+     * broker 全程只发 51B）——netconn 接收队列 pbuf 未推进，cmd 下行
+     * 从此死。阻塞 recv 走 lwIP 标准消费路径；超时 1s 保持遥测周期。 */
+    {
+        extern int setsockopt(int, int, int, const void *, unsigned int);
+        int tv = 1000;                                    /* ms */
+        setsockopt(fd, 0xFFFF /*SOL_SOCKET*/, 0x1006 /*SO_RCVTIMEO*/, &tv, sizeof(tv));
+    }
     while (g_mqtt_run) {
-        got = recv(fd, rx, sizeof(rx), 1);
+        got = recv(fd, rx, sizeof(rx), 0);
         if (got > 0) {
-            /* v203：recv 观测——首字节 MQTT 报文类型（SUBACK=0x90/PUBLISH=0x30/
-             * PINGRESP=0xD0），验证 broker 是否接受订阅、命令是否到达 */
+            /* v203/v212：recv 观测——报文类型（SUBACK=0x90/PUBLISH=0x30/
+             * PINGRESP=0xD0），验证订阅与命令到达 */
             { extern void bt_str(const char *s); extern void bt_hex(unsigned int v);
               extern void bt_num(unsigned int v);
               bt_str("[m8] t="); bt_hex(rx[0] & 0xFF);
@@ -598,9 +608,15 @@ static void mqtt_thread_entry(void *arg)
                 mqtt_ctrl_apply((const char *)rx, got);
                 bt_str("[mqtt] cmd applied, mode="); bt_num(g_led_mode); bt_str("\r\n");
             }
+        } else if (got < 0) {
+            /* v212：负返回=超时(继续循环)/错误——错误连续计数由外层处理 */
+            reconnect++;
+            if (reconnect > 60) break;                    /* ~60s 无数据：连接判死，重连 */
+            continue;
         } else {
-            rt_thread_mdelay(20);
+            break;                                        /* got==0：对端关闭 */
         }
+        reconnect = 0;                                    /* 成功收到数据：清判死计数 */
         now = rt_tick_get();
         if (now - tick_last_pub >= 5000u) {
             tick_last_pub = now;
