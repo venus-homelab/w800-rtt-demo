@@ -46,6 +46,7 @@
  * 刻意不动 drv_uart.c（finsh INT_RX 未使能是独立疑点，A/B 单变量）。
  */
 #include <rtthread.h>
+#include "build_version.h"   /* v194：SConstruct 从仓库根 VERSION 生成 */
 #include <stdint.h>
 #include <string.h>
 /* sha1test：WPA2 PMK 派生的 SHA1 自测（手工 extern——applications 组不继承
@@ -662,7 +663,7 @@ static void ota_cmd_exec(const char *line)
         bt_str(" pin="); bt_str((PB8_DATA & PB8_BIT) ? "HIGH(灭)" : "LOW(亮)");
         bt_str("\r\n");
     } else if (line_is(line, "ver")) {
-        bt_str("\r\n[cmd] ver=rtt-full phase2-smoke\r\n");
+        bt_str("\r\n[cmd] ver=rtt-full " RTT_VER_STR "\r\n");
     } else if (line_is(line, "wifi")) {
         /* 2026-12-11: Phase2 装配+连接冒烟。带参=指定 AP：`wifi <ssid> <pwd>`；
          * `wifi scan` = B 路线直驱扫描（nm sync 死等绕行） */

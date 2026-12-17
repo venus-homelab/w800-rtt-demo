@@ -1,0 +1,8 @@
+#!/bin/sh
+# pre-commit：自动 bump VERSION（整数+1）并入本次提交。
+# 来源：2026-12-17 排查盲区——ver 输出无版本号，v191/v193 烧没烧上分不清。
+f="VERSION"
+[ -f "$f" ] || echo 193 > "$f"
+n=$(cat "$f"); n=$((n+1)); echo "$n" > "$f"
+git add "$f"
+exit 0

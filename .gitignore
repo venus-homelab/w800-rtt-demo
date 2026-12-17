@@ -19,4 +19,4 @@ compile_commands.json
 project.cdkproj
 .vscode/
 .idea/
-*.cdkproj
+*.cdkprojbuild_version.h
