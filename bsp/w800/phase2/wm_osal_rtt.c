@@ -222,7 +222,15 @@ void wdt_feed_full(void);
 static void wdt_irq_handler(int irq, void *arg)
 {
     (void)irq; (void)arg;
-    wdt_feed_full();          /* INTCLR+LOAD+enable：清 expiry#1 并重装 */
+    /* v204（2026-12-18）：expiry#1 喂狗加【线程心跳判据】。原无条件喂=线程级
+     * 挂死（调度死）时 30s 一次的 IRQ 永远续命 → 永久静默（12-17 深夜
+     * mqtt 抓捕轮实锤：shell/ota/wdt_watch 全死、无断言无 X、不复位）。
+     * g_wdt_gap 由 tick 维护（主循环每轮清 0，tick 活着就涨）：15s 内有
+     * 心跳=线程世界活着 → 喂；否则不喂 → expiry#2 硬件复位（60s 内自愈）。
+     * tick 若也死（中断全灭）→ 本 handler 不被调 → expiry#2 硬件兜底。 */
+    if (g_wdt_gap < 15000u) {
+        wdt_feed_full();      /* INTCLR+LOAD+enable：清 expiry#1 并重装 */
+    }
 }
 void wdt_irq_attach(void)
 {
