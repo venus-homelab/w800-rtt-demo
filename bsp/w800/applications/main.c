@@ -268,6 +268,8 @@ static uint16_t xcrc16(const uint8_t *p, unsigned int n)
 
 static void ota_xmodem_recv(unsigned int total_size)
 {
+    extern volatile unsigned char g_ota_rx_lock;   /* v217：drv_uart.c */
+    g_ota_rx_lock = 1;                             /* 接收期独占 FIFO（修复 WiFi 后 OTA 竞态） */
     static uint8_t blk[3u + XBLK + 2u];
     unsigned int file_pos = 0, wrote = 0;
     uint8_t expect = 1, blk_type = 0;
@@ -283,15 +285,15 @@ static void ota_xmodem_recv(unsigned int total_size)
      * 收满后 .ramcode 自搬代码从 flash 源搬到 app 区。彻底摆脱 RAM 收包
      * 的 200KB 上限（phase2 固件 418KB 的救命通道）。
      * 防误砖闸：<8KB 拒收；上限 700000（app_ota 区 0xAF000=704KB）。 */
-    if (total_size < 8192u) { bt_str("[ota] size too small (refuse)\r\n"); return; }
-    if (total_size > 700000u) { bt_str("[ota] size too big\r\n"); return; }
+    if (total_size < 8192u) { bt_str("[ota] size too small (refuse)\r\n"); g_ota_rx_lock = 0; return; }
+    if (total_size > 700000u) { bt_str("[ota] size too big\r\n"); g_ota_rx_lock = 0; return; }
     {
         /* 擦净 ota 区（向上取整 4KB 扇区） */
         unsigned int elen = (total_size + 4095u) & ~4095u;
         bt_str("\r\n[ota] erase app_ota "); bt_num(elen);
         bt_str(" bytes...\r\n");
         if (flm_erase_region(OTA_BASE, elen) != 0) {
-            bt_str("[ota] erase param err\r\n"); return;
+            bt_str("[ota] erase param err\r\n"); g_ota_rx_lock = 0; return;
         }
         bt_str("[ota] erased, READY - start xmodem-1k now\r\n");
     }
@@ -307,7 +309,7 @@ static void ota_xmodem_recv(unsigned int total_size)
                 bt_putc(XC);
                 last_c = now;
             }
-            if ((now - last_c) >= 60000u) { bt_str("\r\n[ota] timeout 60s\r\n"); return; }
+            if ((now - last_c) >= 60000u) { bt_str("\r\n[ota] timeout 60s\r\n"); g_ota_rx_lock = 0; return; }
             continue;
         }
         idle = 0;
@@ -346,7 +348,7 @@ static void ota_xmodem_recv(unsigned int total_size)
              * 末块 wr<1024 时 flm_write 内部拆整页+尾页 */
             if (flm_write(OTA_BASE + file_pos, data, wr) != 0) {
                 bt_str("\r\n[ota] flm_write FAIL @"); bt_num(file_pos);
-                bt_str(" abort\r\n"); return;
+                bt_str(" abort\r\n"); g_ota_rx_lock = 0; return;
             }
             wrote += wr;
         }

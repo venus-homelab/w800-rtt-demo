@@ -117,6 +117,9 @@ static const struct rt_uart_ops uart_ops =
 static struct rt_thread uart_rx_thread;
 static rt_uint8_t uart_rx_stack[768];
 
+volatile unsigned char g_ota_rx_lock = 0;   /* v217：OTA xmodem 接收期=1，
+                                             * 轮询线程让出 FIFO（竞态修复） */
+
 static void uart_rx_thread_entry(void *parameter)
 {
     RT_UNUSED(parameter);
@@ -125,9 +128,13 @@ static void uart_rx_thread_entry(void *parameter)
     {
         UART_CLK_EN |= UART0_GATE;
 
-        /* 有数据就交给 serial 框架：它会用 ops->getc 把 FIFO 读空，
-         * 填进 Rx 环形缓冲区并触发 rx_indicate（finsh 的信号量）。 */
-        if ((serial0.serial_rx != RT_NULL) && (RXFIFO_CNT(UART0_FIFO) > 0))
+        /* v217：g_ota_rx_lock=1 期间（upd xmodem 收包中）本线程不吃 FIFO。
+         * 竞态实锤：WiFi/SDK 初始化后 serial_rx 被分配（此前 NULL 空转），
+         * 本线程每 10ms 抽干 FIFO 填进无人消费的 serial 环形缓冲（finsh 已
+         * 关闭），与 xmodem 裸读 FIFO 抢字节 → 1024B 块损 → 假 ACK →
+         * OTA 必败且设备死。"跑过 WiFi 后 OTA 必坏"的机制根。 */
+        if ((g_ota_rx_lock == 0u) && (serial0.serial_rx != RT_NULL) &&
+            (RXFIFO_CNT(UART0_FIFO) > 0))
         {
             rt_hw_serial_isr(&serial0, RT_SERIAL_EVENT_RX_IND);
         }
