@@ -53,10 +53,8 @@ print('[ver] build version = v%s' % _VER)
 
 EH_WRAPS = [
     'wpa_sm_set_pmk',
-    # v199：抓 type=0 tcpip_msg 投放者（观测，不改路径）
-    'sys_mbox_post',
-    'sys_mbox_trypost',
-    'sys_mbox_trypost_fromisr',
+    # v201：mbox wrap 观测层临时撤除（对照实验——判定 v200 的 WiFi 203 断链
+    # 是否由 wrap 层引起。v199 抓投放者的使命已完成：tcpip_send_msg_wait_sem）
 ]
 for _s in EH_WRAPS:
     env['LINKFLAGS'] += ' -Wl,--wrap=' + _s
