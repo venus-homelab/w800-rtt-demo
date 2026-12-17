@@ -369,3 +369,15 @@ PMK 预算(v159)
   不再落后一位）。
 - [ ] **lwIP 断言族根源踩踏者**（sys_timeout 链/memp 池/arp 表被踩）——热点对照后
   若仍在，方案：memp 池哨兵 + 抓 INPKT 路径（WiFi RX 中断 alloc/投递）。
+
+## 2026-12-18 热点对照——遗留 A 破案，路由器侧实锤
+- [x] **热点（redmi）下全链稳定**：got-ip ✓ → mqtt online ✓ → m8 抓到
+  PUBLISH(0x30 len=17) → **cmd applied mode=1/0/2 物理生效** → led 查询同步。
+  LED 远程开关功能闭环（on/off/blink 三态全验证）。
+- [x] **路由器侧实锤**：xiaomi_103_301 被今日 20+ 次连断搞进异常态
+  （4-way reason 203 / DHCP 偶发 / lwIP 断言族），热点下同样代码路径
+  一次通过。**路由器建议重启**；后续路由器测试必须限频（一次连接）。
+- [x] m8 的 len=9 之谜：m5 CONNACK 等待循环的 MSG_DONTWAIT pbuf 未消费，
+  主循环首条 recv 拼读 CONNACK+SUBACK。v213b：setsockopt 提前到 m5 前。
+  （v213b 已编译入库，下次烧录自然带上，无需单独 RESET。）
+- [ ] 后续：断电重启路由器后，限频重测路由器路径（OTA 升级到 v213b+）。
