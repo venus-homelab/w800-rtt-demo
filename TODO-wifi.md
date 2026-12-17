@@ -322,3 +322,30 @@ PMK 预算(v159)
   方案：pre-commit bump 改 post-commit bump，或编译时读 git 短哈希。
 - [x] LED 本地控制（led on/off/blink）✓；g_led_mode 汇点就绪，等 MQTT 链路通了远程即插即用。
 - [x] OTA 自升级链路 ✓（v0.5.0 tag；reason=5+自搬+重启全链实测）。
+
+## 2026-12-17 深夜续（投放者抓捕 + MQTT 主链首次全通）
+- [x] **type=0 之谜正解**：v199 wrap sys_mbox_post 抓到投放者 = tcpip_send_msg_wait_sem+0x60
+  （lwIP 核心标准 API 路径）。对照 lwIP 枚举：**TCPIP_MSG_API=0，合法区间 0..6**——
+  v184 的"合法 1..7"从头就是错的，type=0 是最高频的合法 netconn API 消息。
+  union{function,msg} 布局与 m1=do_xxx/m2=api_msg 完全吻合。
+- [x] 三态死因重写：v194 丢弃合法消息→netconn 死等雪崩；v195 放行本身正确
+  （当时崩=mqtt 线程 4K 栈溢出踩 memp）；v196 把 0 改写成 1(API_CALL)→tcpip 线程
+  按 {fn,arg,sem} 解 {fn,msg}→野 sem→X 风暴。v200 拦截器已修正为 0..6 放行。
+- [x] **wrap 观测层毒化实锤**：v200 带 mbox wrap → WiFi 4-way 失败 reason 203 断链；
+  v201 撤除 wrap → WiFi+DHCP 立即恢复。教训：**ISR/高频语境下读消息内容=毒**
+  （观测代码三查再+1：wrap 层即便"只读"也可能因访存时序毒化实时路径）。
+- [x] **v202 静态线程 + dbg sys：MQTT 主链首次全通**！
+  m1(线程进)→m2(socket)→m3(connect)→m4(CONNECT发)→m5(CONNACK收)→m6(SUBSCRIBE发)
+  →online→m7(主循环)；遥测 w800/state RETAIN 实时到达宿主机（5s 周期×3 实测）。
+- [ ] **遗留 A：cmd 下行不通**——broker 分发正常（宿主机 sub/pub 自测 ✓）、设备连接活
+  （遥测实时）、但设备的 w800/cmd 订阅疑似未注册。v203 已备 m8 观测（recv 报文类型：
+  SUBACK=0x90 即接受）。下次烧 v203 直接抓。
+- [ ] **遗留 B：dbg sys 是"护身符"**——v202 首测开 dbg sys 时 mqtt 全链通，v200_base
+  不开则卡 connect。打印改变时序=竞态实锤（lwIP API post/sem_wait 窗口）。
+  根治方向：mqtt 线程起线程前轻量 delay，或抓 [sw] sem 等待路径。
+- [ ] **遗留 C：首次 WiFi 连接随机挂**（v203 烧后首连 got-ip False + 全静默）。
+  明日对照：用 v0.4.1 tag 重建烧录，区分"今天固件退化 vs 环境随机"。
+- [ ] **遗留 D：mqtt stop 后立即 init 静态结构 = 调度链覆盖**（rt_thread_delete L618
+  断言风暴实锤）。stop 路径必须等线程死透再允许 start（或重启）。
+- [x] 版本号机制落地（VERSION+hook+注入）；遗留：scons 在 commit 前 → 固件标号落后一，
+  方案：pre-commit bump 改 post-commit。
