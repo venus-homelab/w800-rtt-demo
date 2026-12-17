@@ -789,20 +789,11 @@ static void ota_cmd_exec(const char *line)
         bt_str("\r\n[ota] upd cmd, size="); bt_num(size); bt_str("\r\n");
         g_ota_busy = 1;                 /* G-18：擦写+传输期 g8w 单保喂狗 */
         if (size) {
-            /* v219（2026-12-18）：OTA×WiFi 竞态修复——erase/写 flash 期间
-             * SDK 线程并发访问 flash 会触发设备重启进 bootloader（v218 实锤：
-             * [xb] 进度 0 条、ACK 弹幕=bootloader 在收块、app 的 xmodem 循环
-             * 一个块都没收到）。upd 前先挂起 station，断开流程走完再接收。 */
-            {
-                extern int wm_nm_stop_wifi_station(void);
-                extern int wm_nm_get_wifi_station_state(void);
-                int st = wm_nm_get_wifi_station_state();
-                int rs = wm_nm_stop_wifi_station();
-                bt_str("[ota] wifi suspend st="); bt_num((unsigned)st);
-                bt_str(" stop ret="); bt_num((unsigned)(rs < 0 ? -rs : rs));
-                bt_str("\r\n");
-                rt_thread_mdelay(800);   /* 断开/去关联流程收尾 */
-            }
+            /* v223（2026-12-18）：撤销 v219 的 upd 前置 wifi 挂起——干净态实锤
+             * wm_nm_stop_wifi_station() 触发 [ASSERT] L257（nm queue=NULL，
+             * 从未连过 WiFi 时未初始化）→ ota 线程死 → WDT 25s 咬。v219 不但
+             * 没修竞态还在干净态制造更快崩溃。遗留的"连过再 OTA"问题回到 TODO
+             * 专项二，另找修法。 */
             ota_xmodem_recv(size);
         }
         g_ota_busy = 0;
