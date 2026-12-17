@@ -517,6 +517,52 @@ static int mqtt_topic_is(const char *pkt, long len, const char *topic)
     return 1;
 }
 
+/* ---------- v215：Home Assistant 兼容层（v25 官方固件接口对齐） ----------
+ * HA 面板的实体是 MQTT Discovery 注册的：
+ *   discovery: homeassistant/switch/w800_neptune_led/config (RETAIN)
+ *   命令:      neptune/cmd/led   payload "on"/"off"
+ *   状态:      neptune/switch/led/state  payload "ON"/"OFF" (RETAIN)
+ * 与调试接口 w800/cmd、w800/state 并存，互不影响。 */
+static void mqtt_pub_raw(int fd, const char *topic, const char *payload, unsigned int plen, int retained)
+{
+    unsigned char hdr[32];
+    unsigned int tlen = 0, i = 0, k;
+    while (topic[tlen]) tlen++;
+    hdr[i++] = retained ? 0x31u : 0x30u;
+    { unsigned int rem = 2u + tlen + plen;
+      while (rem > 127u) { hdr[i++] = (unsigned char)((rem & 0x7Fu) | 0x80u); rem >>= 7; }
+      hdr[i++] = (unsigned char)rem; }
+    hdr[i++] = (unsigned char)(tlen >> 8); hdr[i++] = (unsigned char)(tlen & 0xFF);
+    send(fd, hdr, i, 0);
+    send(fd, topic, tlen, 0);
+    if (plen) send(fd, payload, plen, 0);
+}
+
+static void mqtt_ha_discovery(int fd)
+{
+    /* v25 官方固件同款 JSON（unique_id 不变 → HA 原实体直接复用） */
+    char cfg[384];
+    int n = snprintf(cfg, sizeof(cfg),
+        "{\"name\":\"Neptune LED\",\"unique_id\":\"w800_neptune_led\","
+        "\"command_topic\":\"neptune/cmd/led\","
+        "\"state_topic\":\"neptune/switch/led/state\","
+        "\"payload_on\":\"on\",\"payload_off\":\"off\","
+        "\"state_on\":\"ON\",\"state_off\":\"OFF\",\"icon\":\"mdi:led-on\","
+        "\"device\":{\"identifiers\":[\"w800_neptune\"],\"name\":\"Neptune W800\","
+        "\"model\":\"HH-SLNPT10x\",\"manufacturer\":\"HOPERUN/WinnerMicro\"}}");
+    if (n > 0 && n < (int)sizeof(cfg)) {
+        mqtt_pub_raw(fd, "homeassistant/switch/w800_neptune_led/config", cfg, (unsigned int)n, 1);
+        bt_str("[ha] discovery sent\r\n");
+    }
+}
+
+static void mqtt_ha_led_state(int fd)
+{
+    /* LED 状态回发（v25 语义：state_on/state_off="ON"/"OFF"，RETAIN） */
+    if (g_led_mode != 0u) mqtt_pub_raw(fd, "neptune/switch/led/state", "ON", 2, 1);
+    else                  mqtt_pub_raw(fd, "neptune/switch/led/state", "OFF", 3, 1);
+}
+
 static void mqtt_ctrl_apply(const char *pkt, long len)
 {
     /* 收到 w800/cmd 的 PUBLISH：payload = on/off/blink → 与本地 shell
@@ -594,6 +640,13 @@ static void mqtt_thread_entry(void *arg)
         bt_str("[mqtt] CONNACK FAIL\r\n"); close(fd); g_mqtt_run = 0; return;
     }
     send(fd, sub, sizeof(sub), 0);
+    { /* v215：HA 面板命令通道（第二条 SUBSCRIBE） */
+        unsigned char sub2[22] = {0x82, 0x14, 0, 2, 0, 15,
+                                  'n','e','p','t','u','n','e','/','c','m','d','/','l','e','d', 0x00};
+        send(fd, sub2, sizeof(sub2), 0);
+    }
+    mqtt_ha_discovery(fd);                                       /* v215：HA 发现 */
+    mqtt_ha_led_state(fd);                                       /* v215：初始状态 */
     mqtt_pub_topic(fd, "w800/ver", RTT_VER_STR, 1 /*RETAIN*/);  /* v214：版本上报 */
     bt_str("[m6]\r\n");                           /* v198：SUBSCRIBE 已发 */
     bt_str("[mqtt] online (sub w800/cmd, telemetry w800/state)\r\n");
@@ -615,9 +668,11 @@ static void mqtt_thread_entry(void *arg)
               extern void bt_num(unsigned int v);
               bt_str("[m8] t="); bt_hex(rx[0] & 0xFF);
               bt_str(" len="); bt_num((unsigned)got); bt_str("\r\n"); }
-            if (mqtt_topic_is((const char *)rx, got, "w800/cmd")) {
+            if (mqtt_topic_is((const char *)rx, got, "w800/cmd") ||
+                mqtt_topic_is((const char *)rx, got, "neptune/cmd/led")) {   /* v215：HA 面板同款 */
                 mqtt_ctrl_apply((const char *)rx, got);
                 bt_str("[mqtt] cmd applied, mode="); bt_num(g_led_mode); bt_str("\r\n");
+                mqtt_ha_led_state(fd);                                    /* v215：状态回发 */
             }
         } else if (got < 0) {
             /* v212：负返回=超时(继续循环)/错误——错误连续计数由外层处理 */
