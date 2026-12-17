@@ -11,6 +11,7 @@
  *   ver             打印版本
  *   upd:<size>      串口自升级：xmodem-1k 收 ota 镜像写 app_ota 区并自搬重启
  *   dbg [status|log|sys|echo|sha1|pmk|smk]   pmk=切PMK注入; smk=切[smk]日志(默认关)
+ *   led [on|off|blink]                      LED模式(0灭1亮2闪)，与mqtt远程共用
  *   wifi scan       只装配不连，跑扫描探针
  *   wifi info       网络信息探针（IP/MAC/中断分层诊断）
  *   wifi mqtt       直连 broker 发 discovery + 温度
@@ -79,9 +80,16 @@ static void fifo_snapshot(void)
     bt_hex(UART0_FIFO);
 }
 
-/* ===== led 线程（原样保留） ===== */
+/* ===== led 线程（原样保留 + v192 远程控制模式） ===== */
 static struct rt_thread led_thread;
 static char led_stack[512];
+/* v192：0=灭 1=亮 2=闪。volatile——线程 + shell + MQTT 控制线程都写。 */
+static volatile unsigned int g_led_mode = 0;
+static void led_set_mode(unsigned int m)
+{
+    g_led_mode = (m > 2) ? 0 : m;
+    if (g_led_mode == 1) PB8_DATA &= ~PB8_BIT;   /* 立即生效，少等一拍 */
+}
 
 static void led_entry(void *param)
 {
@@ -103,7 +111,17 @@ static void led_entry(void *param)
         PB8_DATA |= PB8_BIT;       /* 灭 */
         rt_thread_mdelay(300);
     }
-    for (;;) rt_thread_mdelay(1000);   /* 自检完成，常驻不再点灯 */
+    /* v192（2026-12-17）：自检后进入模式循环。全局 g_led_mode 是本地 shell
+     * 命令 led 和 MQTT 远程控制的共同汇点——谁写都是同一条数据通路。 */
+    for (;;) {
+        switch (g_led_mode) {
+        case 1: PB8_DATA &= ~PB8_BIT; break;                       /* 常亮 */
+        case 2: PB8_DATA &= ~PB8_BIT; rt_thread_mdelay(250);       /* 闪 250ms */
+                PB8_DATA |= PB8_BIT;  rt_thread_mdelay(250); break;
+        default: PB8_DATA |= PB8_BIT; break;                       /* 常灭 */
+        }
+        if (g_led_mode != 2) rt_thread_mdelay(100);
+    }
 }
 
 /* v53/v61：软/硬定时器测试回调——【只累加计数，绝不在回调里打印】。
@@ -480,6 +498,16 @@ static void ota_cmd_exec(const char *line)
             if ((i % 16) == 0) bt_str("\r\n  ");
             bt_putc(h[p[i] >> 4]); bt_putc(h[p[i] & 0xF]); bt_putc(' ');
         }
+        bt_str("\r\n");
+    } else if (line_is(line, "led")) {
+        /* v192：LED 本地/远程共用的模式命令。led / led on / led off / led blink */
+        const char *a = line + 3; while (*a == ' ') a++;
+        if (*a == 0) { }
+        else if (strncmp(a, "on", 2) == 0)       led_set_mode(1);
+        else if (strncmp(a, "blink", 5) == 0)    led_set_mode(2);
+        else if (strncmp(a, "off", 3) == 0)      led_set_mode(0);
+        bt_str("[led] mode="); bt_num(g_led_mode);
+        bt_str(" pin="); bt_str((PB8_DATA & PB8_BIT) ? "HIGH(灭)" : "LOW(亮)");
         bt_str("\r\n");
     } else if (line_is(line, "ver")) {
         bt_str("\r\n[cmd] ver=rtt-full phase2-smoke\r\n");
