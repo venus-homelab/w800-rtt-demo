@@ -1,0 +1,21 @@
+/* wifi_config.h.example —— 本地凭据模板（本文件入库，真实配置不入库）
+ *
+ * 用法：复制本文件为同目录 wifi_config.h，填入真实凭据。
+ *   cp wifi_config.h.example wifi_config.h
+ * wifi_config.h 已在 .gitignore（含 SSID/密码/broker，不进 git）。
+ * 没有 wifi_config.h 时固件照常编译，只是不自动连（走 wifi <ssid> <pwd> 命令）。
+ */
+#ifndef WIFI_CONFIG_H_EXAMPLE
+#define WIFI_CONFIG_H_EXAMPLE
+
+/* 启动自动连接（8s 延迟后执行，与 `wifi <ssid> <pwd>` 命令同流程） */
+#define WIFI_CFG_SSID      "your-ssid"
+#define WIFI_CFG_PWD       "your-password"
+
+/* got ip 后自动启动 MQTT 常驻线程（订阅 w800/cmd 控灯 + 遥测上报）。
+ * broker 不可达时线程会自行报错退出，不影响 WiFi/OTA。 */
+#define WIFI_CFG_MQTT_EN   0
+#define WIFI_CFG_MQTT_IP   "192.168.31.10"
+#define WIFI_CFG_MQTT_PORT 1883
+
+#endif /* WIFI_CONFIG_H_EXAMPLE */

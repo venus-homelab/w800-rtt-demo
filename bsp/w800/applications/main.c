@@ -45,6 +45,16 @@
  *      r + hex        = RX 收到字节（PC 发数据验证 FIFO 进数）
  * 刻意不动 drv_uart.c（finsh INT_RX 未使能是独立疑点，A/B 单变量）。
  */
+/* v253：启动自动连接 + MQTT 自启配置（凭据不入库）
+ * wifi_config.h 由使用者从 wifi_config.h.example 复制填写（已 gitignore）。
+ * 文件不存在时本段为空，固件照常编译，走 wifi <ssid> <pwd> 命令连接。 */
+#if defined(__has_include)
+#  if __has_include("wifi_config.h")
+#    include "wifi_config.h"
+#    define WIFI_CFG_PRESENT 1
+#  endif
+#endif
+
 #include <rtthread.h>
 #include "build_version.h"   /* v194：SConstruct 从仓库根 VERSION 生成 */
 #include <stdint.h>
@@ -797,6 +807,54 @@ static void mqtt_ctrl_start(const char *ip, int port)
     }
 }
 
+
+#if WIFI_CFG_PRESENT
+/* v253：启动自动连接 + MQTT 自启。
+ * 流程：8s 等系统稳定 → 未连接则 smoke_entry(配置凭据，与 wifi 命令同流程，
+ * 含 conn 线程 30s 观测窗) → 轮询 GOT_IP(最长 60s) → MQTT_EN 则
+ * mqtt_ctrl_start(broker)。broker 不可达时 mqtt 线程自退，不影响 WiFi。 */
+static volatile unsigned char g_autostart_done = 0;
+static void autostart_entry(void *arg)
+{
+    (void)arg;
+    rt_thread_mdelay(8000);
+    {
+        int st = wm_nm_get_wifi_station_state();
+        if (st != 2 && st != 4) {
+            extern void smoke_entry(const char *ssid, const char *pwd);
+            bt_str("\r\n[auto] connecting ");
+            bt_str(WIFI_CFG_SSID);
+            bt_str("\r\n");
+            smoke_entry(WIFI_CFG_SSID, WIFI_CFG_PWD);
+        }
+    }
+    for (int i = 0; i < 60; i++) {
+        if (wm_nm_get_wifi_station_state() == 4) break;
+        rt_thread_mdelay(1000);
+    }
+    if (wm_nm_get_wifi_station_state() == 4) {
+#if WIFI_CFG_MQTT_EN
+        if (!g_mqtt_run) {
+            bt_str("\r\n[auto] mqtt start ");
+            bt_str(WIFI_CFG_MQTT_IP);
+            bt_str("\r\n");
+            mqtt_ctrl_start(WIFI_CFG_MQTT_IP, WIFI_CFG_MQTT_PORT);
+        }
+#endif
+    } else {
+        bt_str("\r\n[auto] wifi not got ip, skip mqtt\r\n");
+    }
+    g_autostart_done = 1;
+}
+static int autostart_init(void)
+{
+    rt_thread_t t = rt_thread_create("autost", autostart_entry, RT_NULL, 4096, 18, 10);
+    if (t) rt_thread_startup(t);
+    else bt_str("[auto] thread create FAIL\r\n");
+    return 0;
+}
+INIT_APP_EXPORT(autostart_init);
+#endif /* WIFI_CFG_PRESENT */
 
 static void ota_cmd_exec(const char *line)
 {
