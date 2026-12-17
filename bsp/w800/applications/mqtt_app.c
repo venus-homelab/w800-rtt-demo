@@ -399,6 +399,10 @@ void mqtt_ctrl_start(const char *ip, int port)   /* main.c mqtt 命令 + autosta
  * 含 conn 线程 30s 观测窗) → 轮询 GOT_IP(最长 60s) → MQTT_EN 则
  * mqtt_ctrl_start(broker)。broker 不可达时 mqtt 线程自退，不影响 WiFi。 */
 static volatile unsigned char g_autostart_done = 0;
+/* v259：连接请求标志——autost 不再自己调 smoke_entry（v255~v257 实测
+ * smoke 装配流在 autost(rt18) 语境下 wifi_init 不推进/栈/并发三连坑），
+ * 改置标志由 ota 线程代跑（ota 语境的 smoke 是 v231~v252 全程验证过的）。 */
+volatile unsigned char g_wifi_autoreq = 0;
 static void autostart_entry(void *arg)
 {
     (void)arg;
@@ -406,11 +410,8 @@ static void autostart_entry(void *arg)
     {
         int st = wm_nm_get_wifi_station_state();
         if (st != 2 && st != 4) {
-            extern void smoke_entry(const char *ssid, const char *pwd);
-            bt_str("\r\n[auto] connecting ");
-            bt_str(WIFI_CFG_SSID);
-            bt_str("\r\n");
-            smoke_entry(WIFI_CFG_SSID, WIFI_CFG_PWD);
+            g_wifi_autoreq = 1;   /* ota 线程代跑连接 */
+            bt_str("\r\n[auto] connect requested (ota-thread)\r\n");
         }
     }
     for (int i = 0; i < 60; i++) {
