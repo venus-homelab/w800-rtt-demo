@@ -295,6 +295,13 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
      * 空转下一轮而非撞断言。type 若恒为 8(EXIT 未编译)/随机值,
      * 分别指向"deinit 竞态"和"msg 结构体被踩"。 */
     {
+        /* v195（2026-12-17）：拦截器【丢弃】撤销，降级为纯观测。
+         * 实锤链：type=0 消息 m1=m3=0x08062cb4=lwip_netconn_do_close ——
+         * 它是 SDK lwIP 的 netconn API 消息（函数指针先行布局），本就合法；
+         * v184 按 lwIP 2.x type-first 布局误判丢弃 → 常驻 MQTT 线程的
+         * API 完成信号被打包在被丢消息里 → netconn 死等 → ARP/socket/
+         * shell 渐进雪崩全死。当初防的 L253 断言真因（tcpip 栈小）v185
+         * 已根治。打印限频 1/8 防 v107 式刷屏。 */
         extern void bt_str(const char *s);
         extern void bt_hex(unsigned int v);
         unsigned int *mw = (unsigned int *)*msg;
@@ -302,14 +309,14 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
         g_bad_mbox_msg++;
         if (mw && (ty == 0 || ty > 7)) {
             g_bad_mbox_drop++;
-            bt_str("[mb!] bad type="); bt_hex(ty);
-            bt_str(" m0="); bt_hex(mw[0]);
-            bt_str(" m1="); bt_hex(mw[1]);
-            bt_str(" m2="); bt_hex(mw[2]);
-            bt_str(" m3="); bt_hex(mw[3]);
-            bt_str("\r\n");
-            *msg = RT_NULL;
-            return SYS_ARCH_TIMEOUT;   /* 丢弃：本轮不交给 tcpip_thread */
+            if ((g_bad_mbox_drop & 0x7u) == 1u) {
+                bt_str("[mb!] obs type="); bt_hex(ty);
+                bt_str(" m1="); bt_hex(mw[1]);
+                bt_str(" m2="); bt_hex(mw[2]);
+                bt_str(" n="); bt_hex(g_bad_mbox_drop);
+                bt_str("\r\n");
+            }
+            /* 放行：消息原样交给 tcpip_thread（v172 时代行为） */
         }
     }
     {

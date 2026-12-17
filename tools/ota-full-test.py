@@ -66,5 +66,9 @@ def main():
     i = o.find('stop tick')
     print('=== "stop tick" 后的全部输出 ===')
     print(o[i:i + 900] if i >= 0 else o[-400:])
+    if 'ver=rtt-full' in o:
+        j = o.find('ver=rtt-full')
+        print('=== 新固件版本 ===')
+        print(o[j:j + 40].splitlines()[0])
 
 main()
