@@ -56,6 +56,15 @@
 #define CI_HASADDR    (1u << 31)
 
 /* 启动命令并等硬件完成（硬件自清 start；含 flash 忙等待，与 SDK HAL 同款） */
+/* v189（2026-12-17 OTA 修复实锤）：fl_exec 搬进 .ramcode 段。
+ * 真凶链：flm_selfcopy_flash（OTA 自搬，跑 RAM）里 bsr→stub→fl_exec
+ * （常驻 flash 0x8015404）——自搬期间 flash 控制器正在页编程/扇擦，
+ * CPU 从 XIP 取指=总线未就绪读回垃圾 → 跑飞 → WDT/SysTick 已停 →
+ * 永静默（"OTA 坏了很久"的根因）。fl_exec 只碰寄存器，进 RAM 安全；
+ * 进段后段内调用无跨段 stub，自搬全程零 flash 取指。
+ * 注意：flm_write/flm_erase_region（xmodem 传输期正常路径）也调它——
+ * 所以 main() 启动时必须先把 .ramcode 搬进 RAM（否则 RAM 里那份是空的）*/
+__attribute__((section(".ramcode"), used, noinline))
 static void fl_exec(void)
 {
     FLC_START = (FLC_START & 0xFFu) | (1u << 8);
@@ -217,6 +226,53 @@ static inline void sc_page(uint32_t addr, const uint8_t *buf, uint32_t len)
  *           XIP 源拷进 static RAM 缓冲，再从缓冲 sc_page 写 app 区——
  *           规避"XIP 读 vs 控制器写同 flash"的时序风险（B案铁律2的保守版）。
  * 调用方流程同 B案：停 SysTick → memcpy(ramcode) → 函数指针调用。 */
+/* v189-bis：自搬专用 RAM 副本（与 flash 路径的 sc_exec/sc_wren/sc_page
+ * 完全同构）。真凶链（2026-12-17 实锤）：
+ *   flm_selfcopy_flash 跑 RAM，但它的 static inline 助手（sc_exec/sc_wren/
+ *   sc_page）被 flash 路径 flm_write 共用 → 编译器只在 flash 留一份
+ *   （0x801542c/0x801544c）→ ramcode 里 4 处 bsr→stub→flash 函数 →
+ *   自搬期间控制器正页编程/扇擦，CPU 从 XIP 取指=垃圾 → 跑飞永挂
+ *   （WDT/SysTick 已停，串口全静默 = "OTA 坏了很久"的表面症状）。
+ * 修复：只被 ramcode 引用的专用副本 + section(.ramcode) → 段内 PC 相对
+ * 调用，零跨段 stub，自搬全程零 flash 取指。
+ * 铁律（违反=重蹈覆辙）：这些函数禁止一切外部调用。 */
+__attribute__((section(".ramcode"), used, noinline))
+static void sc2_exec(void)
+{
+    FLC_START = (FLC_START & 0xFFu) | (1u << 8);
+    while (FLC_START & (1u << 8)) {
+    }
+}
+
+__attribute__((section(".ramcode"), used, noinline))
+static void sc2_wren(void)
+{
+    FLC_CMDINFO = CI_CMD(0x06);
+    sc2_exec();
+}
+
+__attribute__((section(".ramcode"), used, noinline))
+static void sc2_page(uint32_t addr, const uint8_t *buf, uint32_t len)
+{
+    uint32_t words = (len + 3u) / 4u;
+    uint32_t i;
+
+    for (i = 0; i < words; i++) {
+        uint32_t v = 0;
+        uint32_t j;
+        for (j = 0; j < 4u; j++) {
+            if (i * 4u + j < len) {
+                v |= (uint32_t)buf[i * 4u + j] << (8u * j);
+            }
+        }
+        FL_FIFO(i) = v;
+    }
+    sc2_wren();
+    FLC_CMDINFO = CI_CMD(0x02) | CI_PP | CI_HASDATA | CI_DATASZ(len - 1u) | CI_HASADDR;
+    FLC_ADDR = addr & FL_ADDR_MASK;
+    sc2_exec();
+}
+
 __attribute__((noinline, section(".ramcode"), used))
 void flm_selfcopy_flash(uint32_t src_flash, unsigned int total)
 {
@@ -239,10 +295,10 @@ void flm_selfcopy_flash(uint32_t src_flash, unsigned int total)
         SC_PROG_PH(0x22);
         if (pa < 0xf040u) SC_PROG_PH(0x33);
         if (pa >= erased_up_to) {            /* 跨入未擦扇区：先擦 */
-            sc_wren();
+            sc2_wren();
             FLC_CMDINFO = CI_CMD(0x20) | CI_SE | CI_HASADDR;
             FLC_ADDR = pa & FL_ADDR_MASK;
-            sc_exec();
+            sc2_exec();
             erased_up_to = (pa | (FL_SECTOR - 1u)) + 1u;
         }
         if (pa < 0xf040u) {
@@ -250,7 +306,7 @@ void flm_selfcopy_flash(uint32_t src_flash, unsigned int total)
             SC_PROG_PH(0x44);
             for (i = 0; i < 64u; i++) sbuf[i] = src[i];
             SC_PROG_PH(0x44);
-            sc_page(pa, sbuf, 64u);
+            sc2_page(pa, sbuf, 64u);
             SC_PROG_PH(0x55);
         } else if (pa >= 0xf400u) {
             uint32_t off = pa - 0xf400u + 64u;
@@ -259,7 +315,7 @@ void flm_selfcopy_flash(uint32_t src_flash, unsigned int total)
             len = FL_PAGE;
             if (off + len > total) len = total - off;
             for (i = 0; i < len; i++) sbuf[i] = src[off + i];
-            sc_page(pa, sbuf, len);
+            sc2_page(pa, sbuf, len);
         }
         /* 0xf040..0xf3ff 缝隙页：跳过（保持擦除态） */
     }

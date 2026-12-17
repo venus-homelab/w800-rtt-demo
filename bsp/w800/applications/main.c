@@ -1102,6 +1102,18 @@ INIT_APP_EXPORT(ota_init);
 
 int main(void)
 {
+    /* v189：fl_exec 已搬进 .ramcode 段（OTA 自搬不再跨段跳 flash），
+     * 但 RAM 里那份要有人初始化——启动时先把 .ramcode 镜像搬进 RAM，
+     * 此后 flm_write/flm_erase_region（传输期正常路径）与自搬都调 RAM 版。
+     * 必须在任何 flm_* 调用前（更早也行：本段不依赖任何内核设施）。 */
+    {
+        extern unsigned char __ramcode_start[];
+        extern unsigned char __ramcode_load[];
+        extern unsigned char __ramcode_end[];
+        unsigned int rsz = (unsigned int)(__ramcode_end - __ramcode_start);
+        unsigned int k;
+        for (k = 0; k < rsz; k++) __ramcode_start[k] = __ramcode_load[k];
+    }
     *(volatile uint32_t *)0xE000E010u = 0x7u;   /* CORET ENABLE|TICKINT|CLK（tick 起跳点：timer init 已完成） */
     bt_mark('Z');
     while (1) {
