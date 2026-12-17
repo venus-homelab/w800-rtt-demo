@@ -700,7 +700,20 @@ static void mqtt_thread_entry(void *arg)
                   while (v) { tmp[n++]=(char)('0'+v%10); v/=10; }
                   while (n) *o++ = tmp[--n]; }
                 o[0]=' ';o[1]='i';o[2]='p';o[3]='=';o+=4;
-                v = g_mqtt_ip_hex;                    /* connect 时存的网络序 IP */
+                /* v216：实时查【设备自身】IP（v214 误存了 broker 目标地址）。
+                 * netif 链同 netinfo_probe：wm_netif_get_netif(0)+wrap[1] */
+                {
+                    extern void *wm_netif_get_netif(int type);
+                    extern int wm_net_stack_get_ip(void *netif, void *ip, void *mask, void *gw);
+                    void *nf = wm_netif_get_netif(0);
+                    unsigned int ipq = 0;
+                    if (nf) {
+                        void *lwn = ((void **)nf)[1];
+                        if (lwn) wm_net_stack_get_ip(lwn, &ipq, &v, &v);
+                    }
+                    if (ipq == 0) ipq = g_mqtt_ip_hex;   /* 查不到退 broker 地址占位 */
+                    v = ipq;
+                }
                 { static const char hx[] = "0123456789abcdef";
                   int i4;
                   for (i4 = 0; i4 < 4; i4++) {        /* 网络序按字节打 */
