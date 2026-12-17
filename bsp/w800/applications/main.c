@@ -277,6 +277,7 @@ static unsigned int seq_next_report(unsigned int in_blk, unsigned int blk_len, u
 static void ota_xmodem_recv(unsigned int total_size)
 {
     extern volatile unsigned char g_ota_rx_lock;   /* v217：drv_uart.c */
+    extern volatile unsigned int g_hb_seq;         /* v220：喂狗心跳计数（wm_osal_rtt.c） */
     g_ota_rx_lock = 1;                             /* 接收期独占 FIFO（修复 WiFi 后 OTA 竞态） */
     static uint8_t blk[3u + XBLK + 2u];
     unsigned int file_pos = 0, wrote = 0;
@@ -370,6 +371,9 @@ static void ota_xmodem_recv(unsigned int total_size)
         file_pos += data_len;
         expect++;
         bt_putc(XACK);
+        g_hb_seq++;        /* v220：收块=主循环活着——防 v211 看门狗把长 OTA
+                            * 接收（flm_write 慢，64 块≈30s）误判为挂死复位
+                            * （v219 实锤：64 块后被 expiry#2 咬进 bootloader） */
         phase = 0;
 
         if (file_pos >= total_size) {
