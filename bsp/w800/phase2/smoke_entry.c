@@ -650,6 +650,7 @@ char g_conn_ssid[33];
 char g_conn_pwd[65];
 
 static volatile unsigned char g_smk_assembling = 0;   /* v256：装配互斥闸 */
+static volatile unsigned int g_smk_assembling_t0 = 0; /* v260：进入时刻（超时开闸用） */
 
 void smoke_entry(const char *ssid, const char *pwd)
 {
@@ -657,12 +658,19 @@ void smoke_entry(const char *ssid, const char *pwd)
 
     /* v256：装配互斥——autostart 与手动 wifi 命令并发进 smoke 时，
      * assembled 幂等闸（装配完成后才置位）拦不住「装配中」的第二次进入，
-     * 两条装配流竞态 → 崩溃/WDT 复位（v255 OTA 后实测）。装配中直接拒入。 */
+     * 两条装配流竞态 → 崩溃/WDT 复位（v255 OTA 后实测）。装配中直接拒入。
+     * v260：超时兜底——v259 实锤装配流存在【不走 return 的卡死路径】
+     * （OTA 后首跑卡死，闸残留 1 → 自动+手动连接全被拒）。15s 未完成
+     * 视为上次装配已死，强制开闸重入。 */
     if (g_smk_assembling) {
-        BOOTLOG("[smk] busy assembling, entry refused\n");
-        return;
+        if ((rt_tick_get() - g_smk_assembling_t0) < rt_tick_from_millisecond(15000)) {
+            BOOTLOG("[smk] busy assembling, entry refused\n");
+            return;
+        }
+        BOOTLOG("[smk] assembling timeout(15s), force re-enter\n");
     }
     g_smk_assembling = 1;
+    g_smk_assembling_t0 = rt_tick_get();
 
     if (ssid && pwd) {
         unsigned int i;
