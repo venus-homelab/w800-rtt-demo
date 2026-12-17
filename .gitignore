@@ -20,3 +20,6 @@ project.cdkproj
 .vscode/
 .idea/
 *.cdkprojbuild_version.h
+# git hooks 本地工具（内含私密信息检测的明文模式，不入库）：
+# core.hooksPath=scripts/hooks 指向它即可本地生效
+/scripts/hooks/

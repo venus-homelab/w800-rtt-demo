@@ -327,7 +327,7 @@ wpa scan2/eloop 回调表）。
 - v22：scan_probe 改用 SDK 真实结构体（wifi_scan_config_t/ap_record_t）——
   原 smk_scan_cfg 手工结构与真实布局错位，wpa 收到垃圾 bssid=9C:4F..freq=6000
   → SCAN result=-2 被拒
-- **实测：`[SCAN] records ret=0 got=4`，扫到 xiaomi_103_301/fang/夏/卢守杨 四个真 AP** ✅
+- **实测：`[SCAN] records ret=0 got=4`，扫到 4 个真 AP（SSID 已脱敏：router_xxx/邻居×3）** ✅
 
 **② 关联真的发生了（历史首次）**
 - v31：`[W] wm_nm_core: HOSTAPX is disconnect, reason is 3`——
@@ -546,7 +546,7 @@ pmktest                    # PBKDF2 自拍（blob 版 vs 手搓版）
 | v186 | `[smk]` 默认关 + `dbg smk` 开 | boot 只剩 [conn]/[I]/[F] 关键行；DHCP 全程 2.7s（"慢"也原是踩踏病征）|
 
 ### 战果
-- AP `xiaomi_103_301`（小米路由 WPA2）：**is connected → sta got ip
+- AP `router_xxx`（家庭路由 WPA2）：**is connected → sta got ip
   (192.168.31.166) → 静置 2min+轮询 5 轮零 X/零断言/零掉线**，
   路由器设备列表可见。
 - 全部命令默认无噪声；`dbg pmk`/`dbg smk`/`dbg echo` 保持实验开关。
