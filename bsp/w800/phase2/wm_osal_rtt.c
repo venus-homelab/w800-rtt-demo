@@ -59,7 +59,11 @@ extern void rt_hw_us_delay(uint32_t us);
  *        bit3=SG dump 强制全开  bit4=memp/断言类放行记录
  * 所有观测点先查掩码再打印，关闭时零开销（一个全局读）。shell 命令
  * `dbg on|off|status`（applications/main.c）读写它。 */
-volatile unsigned int g_dbg_mask = 0;   /* 默认全关：干净串口 */
+/* v213：bit1（[pw] post/[sw] sem/[sys] fetch 观测）默认开——v202/v211/v212
+ * 三轮实锤"dbg sys 是护身符"：开着 mqtt 全链通，关着线程卡死在 connect。
+ * 打印改变时序=post→sem_wait 窗口的时序竞态实证（根治需 sys_arch 并发审计，
+ * 另立专项）。bit1 打印量为每条 lwIP 消息一行、限频保护齐备，串口可扛。 */
+volatile unsigned int g_dbg_mask = 0x2;   /* 默认 bit1 开：mqtt 线程保活观测 */
 
 const unsigned int HZ = 1000;   /* libmacsw 引用（=configTICK_RATE_HZ） */
 
