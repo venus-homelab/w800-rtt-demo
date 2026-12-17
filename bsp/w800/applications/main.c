@@ -481,6 +481,7 @@ extern long send(int, const void *, unsigned long, int);   /* v193：文件级�
  * 收包解析只认固定小包（SUBACK/PINGRESP/短消息 PUBLISH），rx 缓冲 96B。
  * 关停走 g_mqtt_run=0：线程内发 DISCONNECT 自退，不依赖外部杀线程。 */
 static volatile unsigned char g_mqtt_run = 0;
+unsigned int g_mqtt_ip_hex = 0;          /* v214：connect 时的网络序 IP（遥测上报） */
 /* v202：mqttctl 改静态线程（对齐 led 线程模式）——v201 实测 create+8K 栈
  * 分配的线程在 socket() 内静默消失（无 FAIL 打印/无断言=PC 跑飞），
  * 先排除 rt_thread_create 堆栈分配因素。 */
@@ -546,7 +547,8 @@ static void mqtt_thread_entry(void *arg)
                              'w','8','0','0','/','c','m','d', 0x00};
     unsigned char ping[2] = {0xC0, 0x00};
     unsigned char rx[96];
-    char tbuf[48];
+    char tbuf[64];                                /* v214：完整上报 payload */
+    extern unsigned int wm_heap_free_bytes(void);
     int fd, spin, r;
     long got;
     unsigned int tick_last_pub = 0, tick_last_ping = 0, now;
@@ -571,6 +573,7 @@ static void mqtt_thread_entry(void *arg)
     bt_str("[m3]");                               /* v198：connect 返回 */
     if (r != 0) { bt_str("[mqtt] connect FAIL r="); bt_num((unsigned)(-r)); bt_str("\r\n");
                   close(fd); g_mqtt_run = 0; return; }
+    g_mqtt_ip_hex = ipaddr;                       /* v214：遥测上报用 */
     send(fd, conn, 18, 0);
     bt_str("[m4]");                               /* v198：CONNECT 已发 */
     /* v213b：SO_RCVTIMEO 提前到 m5 之前——m5 的 MSG_DONTWAIT 循环同款
@@ -591,6 +594,7 @@ static void mqtt_thread_entry(void *arg)
         bt_str("[mqtt] CONNACK FAIL\r\n"); close(fd); g_mqtt_run = 0; return;
     }
     send(fd, sub, sizeof(sub), 0);
+    mqtt_pub_topic(fd, "w800/ver", RTT_VER_STR, 1 /*RETAIN*/);  /* v214：版本上报 */
     bt_str("[m6]\r\n");                           /* v198：SUBSCRIBE 已发 */
     bt_str("[mqtt] online (sub w800/cmd, telemetry w800/state)\r\n");
     bt_str("[m7]\r\n");                           /* v198：进入主循环 */
@@ -628,16 +632,32 @@ static void mqtt_thread_entry(void *arg)
         if (now - tick_last_pub >= 5000u) {
             tick_last_pub = now;
             tbuf[0] = 0;
-            /* 手写小 telemetry：led=<mode> up=<tick> ——不用格式化器 */
+            /* v214：完整上报 led/up(s)/ip(hex)/heap free —— 手写拼装。
+             * 样例: led=1 up=123 ip=a61fa8c0 hf=234567 */
             {
                 unsigned int v;
                 char *o = tbuf;
                 o[0]='l';o[1]='e';o[2]='d';o[3]='=';o+=4;
                 v = g_led_mode; o[0]=(char)('0'+v); o += 1;
                 o[0]=' ';o[1]='u';o[2]='p';o[3]='=';o+=4;
-                v = now; { char tmp[10]; int n=0;
-                    while (v) { tmp[n++]=(char)('0'+v%10); v/=10; }
-                    while (n) *o++ = tmp[--n]; }
+                v = now / 100u;                       /* tick→秒 */
+                { char tmp[10]; int n=0;
+                  while (v) { tmp[n++]=(char)('0'+v%10); v/=10; }
+                  while (n) *o++ = tmp[--n]; }
+                o[0]=' ';o[1]='i';o[2]='p';o[3]='=';o+=4;
+                v = g_mqtt_ip_hex;                    /* connect 时存的网络序 IP */
+                { static const char hx[] = "0123456789abcdef";
+                  int i4;
+                  for (i4 = 0; i4 < 4; i4++) {        /* 网络序按字节打 */
+                      unsigned char b = (unsigned char)(v >> ((3-i4)*8));
+                      o[0]=hx[b>>4]; o[1]=hx[b&0xF]; o+=2;
+                  }
+                }
+                o[0]=' ';o[1]='h';o[2]='f';o[3]='=';o+=4;
+                v = wm_heap_free_bytes();
+                { char tmp[10]; int n=0;
+                  while (v) { tmp[n++]=(char)('0'+v%10); v/=10; }
+                  while (n) *o++ = tmp[--n]; }
                 *o = 0;
             }
             mqtt_pub_topic(fd, "w800/state", tbuf, 1 /*RETAIN*/);

@@ -50,6 +50,11 @@ extern uint32_t __bss_end__;
 extern uint32_t _eshram;
 
 static wm_heaps_t wm_heaps;
+/* v214：MQTT 完整上报用——堆剩余字节数查询（wm_heaps 是本文件私有） */
+unsigned int wm_heap_free_bytes(void)
+{
+    return (unsigned int)wm_heaps.free_bytes_remaining;
+}
 
 #ifdef CONFIG_HEAP_USE_TRACING
 static wm_heap_block_t heap_used_block_list = { 0 };
