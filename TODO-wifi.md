@@ -381,3 +381,17 @@ PMK 预算(v159)
   主循环首条 recv 拼读 CONNACK+SUBACK。v213b：setsockopt 提前到 m5 前。
   （v213b 已编译入库，下次烧录自然带上，无需单独 RESET。）
 - [ ] 后续：断电重启路由器后，限频重测路由器路径（OTA 升级到 v213b+）。
+
+## 2026-12-18 HA 集成闭环（v215/v216）
+- [x] **HA 兼容层上线**：discovery JSON（v25 同款 unique_id w800_neptune_led，
+  HA 原实体直接复用）+ 第二条 SUBSCRIBE(neptune/cmd/led) + LED 状态回发
+  (neptune/switch/led/state ON/OFF RETAIN)。热点下验证：面板命令→状态同步→
+  cmd applied mode 切换全通。
+- [x] **遥测完整上报**：w800/state = led/up(秒)/ip/heap_free，连接时发 w800/ver。
+- [x] v216：遥测 ip 字段修正（原误存 broker 目标地址，改实时查设备自身 IP）。
+- [ ] **HA 侧待办（用户）**：HA 面板验证 Neptune LED 开关（实体应自动恢复/在线）；
+  若 HA 里残留 v25 旧配置（neptune/cmd/ota 按钮等），ota 按钮在新固件下无后端，
+  建议在 HA 里删除或禁用该实体。
+- [ ] **连 AP 跟踪**（用户确认后续专项）：路由器异常态待重启后限频复测；
+  OTA×WiFi 竞态（跑过 WiFi 后 OTA 假 ACK+挂死）已列 OTA 专项，候选修法：
+  OTA 前挂起 WiFi 栈 / OTA 接收器直读 UART 寄存器绕开 SDK。
