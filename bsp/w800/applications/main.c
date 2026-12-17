@@ -1268,6 +1268,7 @@ static void ota_entry(void *param)
                  * 幽灵命令——[cmd] ? 83 实锤）。超长 simply 截断即可。 */
             }
             g_hb_ota = 1;                       /* G-18：命令通道心跳（每轮续） */
+            { extern volatile unsigned int g_hb_seq; g_hb_seq++; }  /* v211：喂狗判据（不经 tick） */
             if (drained == 0) {
                 beats++;                        /* 空闲拍（原 smoke/boot-reason 打印） */
                 if (beats == 1) {

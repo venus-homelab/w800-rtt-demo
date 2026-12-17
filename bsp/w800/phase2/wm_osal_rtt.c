@@ -219,18 +219,22 @@ void wdt_setup_30s(void)
  * 缺了它 gcc 6.3 先按隐式 int 声明、再遇 void 定义就报 conflicting types。 */
 void wdt_feed_full(void);
 
+volatile unsigned int g_hb_seq = 0;   /* v211：主循环直接写的递增心跳（不经 tick） */
 static void wdt_irq_handler(int irq, void *arg)
 {
+    /* v211（2026-12-18）：判据二次修正——v210 用 g_wdt_gap（tick 维护）有
+     * 致命盲区：SysTick 死（关中断死循环/psr 状态坏）而 WDT IRQ 独立活着时，
+     * gap 冻结在 <15000 → 永远"新鲜" → 永远续命（实测 260s 仍静默）。
+     * 正解：主循环每轮直接 g_hb_seq++（不依赖任何中断），handler 跨
+     * expiry#1 比较快照——30s 内零进展=线程世界死 → 不喂 → expiry#2
+     * 硬件复位。tick 死/WDT IRQ 活的病态也覆盖。 */
+    static volatile unsigned int last_seq = 0;
     (void)irq; (void)arg;
-    /* v204（2026-12-18）：expiry#1 喂狗加【线程心跳判据】。原无条件喂=线程级
-     * 挂死（调度死）时 30s 一次的 IRQ 永远续命 → 永久静默（12-17 深夜
-     * mqtt 抓捕轮实锤：shell/ota/wdt_watch 全死、无断言无 X、不复位）。
-     * g_wdt_gap 由 tick 维护（主循环每轮清 0，tick 活着就涨）：15s 内有
-     * 心跳=线程世界活着 → 喂；否则不喂 → expiry#2 硬件复位（60s 内自愈）。
-     * tick 若也死（中断全灭）→ 本 handler 不被调 → expiry#2 硬件兜底。 */
-    if (g_wdt_gap < 15000u) {
+    if (g_hb_seq != last_seq) {
+        last_seq = g_hb_seq;
         wdt_feed_full();      /* INTCLR+LOAD+enable：清 expiry#1 并重装 */
     }
+    /* else：30s 内主循环零进展 → 不喂 → expiry#2 硬件复位（30~60s 自愈） */
 }
 void wdt_irq_attach(void)
 {
