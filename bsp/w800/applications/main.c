@@ -347,9 +347,14 @@ static void ota_xmodem_recv(unsigned int total_size)
             for (k = 0; k < rsz; k++) {
                 __ramcode_start[k] = __ramcode_load[k];
             }
-            /* jsr 寄存器间接调用，落 RAM；源=app_ota flash 区，XIP 读+256B
-             * RAM 中转（内部无外部调用），写完内联 WDT 复位，正常不返回 */
-            ((void (*)(uint32_t, unsigned int))__ramcode_start)(OTA_BASE, total_size);
+            /* v190（2026-12-17）：按【符号】直接调 flm_selfcopy_flash。
+             * 历史两次同款事故：函数指针调 __ramcode_start（段首）在地雷上——
+             * sc2_* 等副本进段后排在前头，段首就不再是 flm_selfcopy_flash
+             * （v189 实锤踩中，跳进非函数入口跑飞永静默）。符号地址恒等于
+             * flm_selfcopy_flash 的 RAM VMA，与段内布局无关，永不吃亏。
+             * 源=app_ota flash 区，XIP 读+256B RAM 中转，写完内联 WDT 复位。 */
+            extern void flm_selfcopy_flash(uint32_t src_flash, unsigned int total);
+            flm_selfcopy_flash(OTA_BASE, total_size);
             bt_str("[ota] selfcopy returned?! halt\r\n");
             while (1) {
             }
