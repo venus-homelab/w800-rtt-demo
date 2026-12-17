@@ -6,18 +6,26 @@
 
 ---
 
-## 专项一：OTA×WiFi 竞态（与 OTA 专项一起调试）
+## 专项一：OTA×WiFi 竞态（✅ v252 已修复，2026-12-18）
 
-**现状**：干净 RESET 后 OTA 全链稳定可用（v0.5.0）；但设备跑过 WiFi 后
-OTA 必假 ACK + 设备死（upd→erase→READY→ACK 弹幕→无 got）。
+**根因**：UART RX FIFO 仅 64B≈5.5ms 容量（115200bps），靠 ota 线程轮询
+排空；ota(rt17) 低于 macsw(rt3)/wpa(rt5)/tcpip(rt9)，WiFi 活动期被持续
+抢占 → 轮询间隔超 5.5ms → FIFO 溢出丢字节 → xmodem CRC 错/假 ACK。
 
-**候选修法**（按成本排序）：
-1. OTA 前挂起 WiFi 栈（wm_nm stop / netif down）——SDK rx 路径还原。
-2. OTA 接收器直读 UART 硬件寄存器，绕开 SDK 的 uart0_rx 分发。
-3. 定位真凶：复现时抓 uart0_rx 线程状态与 RX 字节流向。
+**修复**（main.c ota_xmodem_recv）：收包期临时提权 rt=2（高于 macsw），
+错误路径 goto 统一恢复 rt17，正常路径经 selfcopy→WDT 复位无需恢复。
+代价：OTA 的 ~90s 内 WiFi 线程饿死掉线（竞争源消失，重启自动重连）。
 
-**纪律（修复前一直有效）**：OTA 前必须干净复位（长按 RESET 3s 后
-flash-full；或 RESET 后不碰 WiFi 直接跑 tools/ota-full-test.py）。
+**验证**：WiFi 已连 + tcpip 线程已 L365 死循环的最恶劣条件下，
+464KB xmodem 零 CRC 错一次过，boot reason=5(OTA) 新固件启动。
+
+**历史坑（勿重蹈）**：
+- v217 的 g_ota_rx_lock（uart0_rx 让出 FIFO）只挡了 uart0_rx 这一个
+  竞争者，挡不住 macsw/wpa/tcpip 高优线程抢占（真正主力）。
+- v219 的 upd 前置 wm_nm_stop_wifi_station 会触发 nm L257 断言杀
+  ota 线程（未连过 WiFi 时 nm queue 未初始化），已撤销。
+- 正常路径提权后【不恢复】（selfcopy 后复位）；错误路径必须恢复，
+  否则 rt2 遗留会饿死整个系统。
 
 ## 专项二：lwIP 断言族根源踩踏者
 

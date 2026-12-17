@@ -279,6 +279,19 @@ static void ota_xmodem_recv(unsigned int total_size)
     extern volatile unsigned char g_ota_rx_lock;   /* v217：drv_uart.c */
     extern volatile unsigned int g_hb_seq;         /* v220：喂狗心跳计数（wm_osal_rtt.c） */
     g_ota_rx_lock = 1;                             /* 接收期独占 FIFO（修复 WiFi 后 OTA 竞态） */
+    /* v252：OTA×WiFi 竞态根治——uart RX FIFO 仅 64B≈5.5ms 容量（115200bps），
+     * 靠本线程轮询排空；而 ota(rt17) 低于 macsw(rt3)/wpa(rt5)/tcpip(rt9)，
+     * WiFi 活动期持续被抢占 → 轮询间隔>5.5ms → FIFO 溢出丢字节 → xmodem
+     * CRC 错/假 ACK → 失败（"开 WiFi 后 OTA 必失败"的机制根）。
+     * 收包期临时提权 rt=2（高于 macsw）：macsw/wpa/tcpip 全饿 → WiFi 掉线
+     * （竞争源消失，OTA 期掉线合理，重启后自动重连）。看门狗由收块
+     * g_hb_seq 喂（块间隔 90ms << 30s）。错误路径必须恢复优先级，
+     * 正常路径经 selfcopy→WDT 复位无需恢复。 */
+    {
+        rt_thread_t self = rt_thread_self();
+        rt_uint8_t hi = 2u;
+        if (self) rt_thread_control(self, RT_THREAD_CTRL_CHANGE_PRIORITY, &hi);
+    }
     static uint8_t blk[3u + XBLK + 2u];
     unsigned int file_pos = 0, wrote = 0;
     uint8_t expect = 1, blk_type = 0;
@@ -294,15 +307,15 @@ static void ota_xmodem_recv(unsigned int total_size)
      * 收满后 .ramcode 自搬代码从 flash 源搬到 app 区。彻底摆脱 RAM 收包
      * 的 200KB 上限（phase2 固件 418KB 的救命通道）。
      * 防误砖闸：<8KB 拒收；上限 700000（app_ota 区 0xAF000=704KB）。 */
-    if (total_size < 8192u) { bt_str("[ota] size too small (refuse)\r\n"); g_ota_rx_lock = 0; return; }
-    if (total_size > 700000u) { bt_str("[ota] size too big\r\n"); g_ota_rx_lock = 0; return; }
+    if (total_size < 8192u) { bt_str("[ota] size too small (refuse)\r\n"); g_ota_rx_lock = 0; goto ota_restore_prio; }
+    if (total_size > 700000u) { bt_str("[ota] size too big\r\n"); g_ota_rx_lock = 0; goto ota_restore_prio; }
     {
         /* 擦净 ota 区（向上取整 4KB 扇区） */
         unsigned int elen = (total_size + 4095u) & ~4095u;
         bt_str("\r\n[ota] erase app_ota "); bt_num(elen);
         bt_str(" bytes...\r\n");
         if (flm_erase_region(OTA_BASE, elen) != 0) {
-            bt_str("[ota] erase param err\r\n"); g_ota_rx_lock = 0; return;
+            bt_str("[ota] erase param err\r\n"); g_ota_rx_lock = 0; goto ota_restore_prio;
         }
         bt_str("[ota] erased, READY - start xmodem-1k now\r\n");
     }
@@ -318,7 +331,7 @@ static void ota_xmodem_recv(unsigned int total_size)
                 bt_putc(XC);
                 last_c = now;
             }
-            if ((now - last_c) >= 60000u) { bt_str("\r\n[ota] timeout 60s\r\n"); g_ota_rx_lock = 0; return; }
+            if ((now - last_c) >= 60000u) { bt_str("\r\n[ota] timeout 60s\r\n"); g_ota_rx_lock = 0; goto ota_restore_prio; }
             continue;
         }
         idle = 0;
@@ -364,7 +377,7 @@ static void ota_xmodem_recv(unsigned int total_size)
              * 末块 wr<1024 时 flm_write 内部拆整页+尾页 */
             if (flm_write(OTA_BASE + file_pos, data, wr) != 0) {
                 bt_str("\r\n[ota] flm_write FAIL @"); bt_num(file_pos);
-                bt_str(" abort\r\n"); g_ota_rx_lock = 0; return;
+                bt_str(" abort\r\n"); g_ota_rx_lock = 0; goto ota_restore_prio;
             }
             wrote += wr;
         }
@@ -402,6 +415,13 @@ static void ota_xmodem_recv(unsigned int total_size)
             while (1) {
             }
         }
+    }
+ota_restore_prio:
+    /* v252：恢复 ota 线程原优先级（rt17），避免遗留 rt2 饿死系统 */
+    {
+        rt_thread_t self = rt_thread_self();
+        rt_uint8_t back = 17u;
+        if (self) rt_thread_control(self, RT_THREAD_CTRL_CHANGE_PRIORITY, &back);
     }
 }
 
