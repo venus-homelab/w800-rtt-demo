@@ -649,9 +649,20 @@ int smk_is_assembled(void) { return assembled; }
 char g_conn_ssid[33];
 char g_conn_pwd[65];
 
+static volatile unsigned char g_smk_assembling = 0;   /* v256：装配互斥闸 */
+
 void smoke_entry(const char *ssid, const char *pwd)
 {
     void *rcc;
+
+    /* v256：装配互斥——autostart 与手动 wifi 命令并发进 smoke 时，
+     * assembled 幂等闸（装配完成后才置位）拦不住「装配中」的第二次进入，
+     * 两条装配流竞态 → 崩溃/WDT 复位（v255 OTA 后实测）。装配中直接拒入。 */
+    if (g_smk_assembling) {
+        BOOTLOG("[smk] busy assembling, entry refused\n");
+        return;
+    }
+    g_smk_assembling = 1;
 
     if (ssid && pwd) {
         unsigned int i;
@@ -690,6 +701,7 @@ void smoke_entry(const char *ssid, const char *pwd)
             int ret = wm_nm_start_wifi_station(&cfg);
             BOOTLOG("[wifi] start ret=%d state=%d\n", ret, wm_nm_get_wifi_station_state());
         }
+        g_smk_assembling = 0;
         return;
     }
 
@@ -1002,6 +1014,7 @@ void smoke_entry(const char *ssid, const char *pwd)
                     extern volatile unsigned char g_hb_ota;
                     g_hb_ota = 1;   /* 续心跳即可返回 */
                 }
+                g_smk_assembling = 0;
                 return;
             }
             smk_p("[smk] 0 connected(state=%d) but different ssid -> disconnect first\n", st_now);
