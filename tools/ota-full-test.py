@@ -62,6 +62,7 @@ def main():
         else:
             time.sleep(0.05)
     s.close()
+    open('/tmp/ota-full.bin', 'wb').write(bytes(log))   # v195: 全量留档
     o = bytes(log).replace(b'\x00', b'').decode('latin1')
     i = o.find('stop tick')
     print('=== "stop tick" 后的全部输出 ===')
