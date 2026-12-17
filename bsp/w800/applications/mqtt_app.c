@@ -5,6 +5,16 @@
 #include <rtthread.h>
 #include "build_version.h"   /* RTT_VER_STR（v214 版本上报） */
 
+/* v254-fix：WIFI_CFG_PRESENT 探测——v254 拆分时 autostart 段搬来本文件，
+ * 但定义在 main.c 顶部的 __has_include 块没跟过来 → 独立编译单元里
+ * 未定义=0，autostart 整段被预处理器剔除（OTA 后 WiFi 不自连的根因）。 */
+#if defined(__has_include)
+#  if __has_include("wifi_config.h")
+#    include "wifi_config.h"
+#    define WIFI_CFG_PRESENT 1
+#  endif
+#endif
+
 extern void bt_str(const char *s);
 extern void bt_num(unsigned int v);
 extern volatile unsigned int g_hb_seq;
