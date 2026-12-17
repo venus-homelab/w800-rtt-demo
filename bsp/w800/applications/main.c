@@ -573,8 +573,16 @@ static void mqtt_thread_entry(void *arg)
                   close(fd); g_mqtt_run = 0; return; }
     send(fd, conn, 18, 0);
     bt_str("[m4]");                               /* v198：CONNECT 已发 */
+    /* v213b：SO_RCVTIMEO 提前到 m5 之前——m5 的 MSG_DONTWAIT 循环同款
+     * pbuf 未消费 bug（v211 实锤），hotspot 实测主循环首条 recv 把
+     * CONNACK+SUBACK 拼成 9B 重读。阻塞+超时让 m5 也走标准消费路径。 */
+    {
+        extern int setsockopt(int, int, int, const void *, unsigned int);
+        int tv = 100;
+        setsockopt(fd, 0xFFFF /*SOL_SOCKET*/, 0x1006 /*SO_RCVTIMEO*/, &tv, sizeof(tv));
+    }
     for (spin = 0; spin < 200; spin++) {               /* 2s 等 CONNACK */
-        got = recv(fd, rx, sizeof(rx), 1);
+        got = recv(fd, rx, sizeof(rx), 0);
         if (got >= 0) break;
         rt_thread_mdelay(10);
     }
@@ -586,13 +594,12 @@ static void mqtt_thread_entry(void *arg)
     bt_str("[m6]\r\n");                           /* v198：SUBSCRIBE 已发 */
     bt_str("[mqtt] online (sub w800/cmd, telemetry w800/state)\r\n");
     bt_str("[m7]\r\n");                           /* v198：进入主循环 */
-    /* v212：SO_RCVTIMEO 阻塞 recv 替代 MSG_DONTWAIT 轮询。
-     * v211 实锤：MSG_DONTWAIT 路径重复返回同一条 CONNACK（4638 条，而
-     * broker 全程只发 51B）——netconn 接收队列 pbuf 未推进，cmd 下行
-     * 从此死。阻塞 recv 走 lwIP 标准消费路径；超时 1s 保持遥测周期。 */
+    /* v212：SO_RCVTIMEO 阻塞 recv 替代 MSG_DONTWAIT 轮询（MSG_DONTWAIT
+     * 路径重复返回同一条报文：broker 51B vs 设备 recv 18KB 实锤）。
+     * v213b：setsockopt 已提前到 m5 之前（超时 100ms，主循环在此改写）。 */
     {
         extern int setsockopt(int, int, int, const void *, unsigned int);
-        int tv = 1000;                                    /* ms */
+        int tv = 1000;                                    /* ms：主循环读周期 */
         setsockopt(fd, 0xFFFF /*SOL_SOCKET*/, 0x1006 /*SO_RCVTIMEO*/, &tv, sizeof(tv));
     }
     while (g_mqtt_run) {
