@@ -309,14 +309,28 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
         g_bad_mbox_msg++;
         if (mw && (ty == 0 || ty > 7)) {
             g_bad_mbox_drop++;
-            if ((g_bad_mbox_drop & 0x7u) == 1u) {
-                bt_str("[mb!] obs type="); bt_hex(ty);
-                bt_str(" m1="); bt_hex(mw[1]);
-                bt_str(" m2="); bt_hex(mw[2]);
-                bt_str(" n="); bt_hex(g_bad_mbox_drop);
-                bt_str("\r\n");
+            /* v196：type=0 且 m1 是 flash 函数指针 → SDK 投递丢失 type 的
+             * netconn API 消息（m1=do_close/do_xxx，m2=RAM api_msg 指针）。
+             * 实锤两条死法：丢弃→API 完成信号丢→netconn 死等雪崩（v194）；
+             * 放行→lwIP 2.x 断言崩→DT 半坏→WiFi 配置丢（v195）。
+             * 第三态：修好 type 再放行。其余越界照旧丢弃防崩。 */
+            if (ty == 0 && mw[1] >= 0x08000000u && mw[1] < 0x08200000u) {
+                mw[0] = 1u;                      /* TCPIP_MSG_API */
+                if ((g_bad_mbox_drop & 0x7u) == 1u) {
+                    bt_str("[mb!] repair->API fn="); bt_hex(mw[1]);
+                    bt_str(" n="); bt_hex(g_bad_mbox_drop);
+                    bt_str("\r\n");
+                }
+            } else {
+                if ((g_bad_mbox_drop & 0x7u) == 1u) {
+                    bt_str("[mb!] drop type="); bt_hex(ty);
+                    bt_str(" m1="); bt_hex(mw[1]);
+                    bt_str(" n="); bt_hex(g_bad_mbox_drop);
+                    bt_str("\r\n");
+                }
+                *msg = RT_NULL;
+                return SYS_ARCH_TIMEOUT;
             }
-            /* 放行：消息原样交给 tcpip_thread（v172 时代行为） */
         }
     }
     {
