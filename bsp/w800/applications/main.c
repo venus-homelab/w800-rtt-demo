@@ -266,6 +266,14 @@ static uint16_t xcrc16(const uint8_t *p, unsigned int n)
     return crc;
 }
 
+static unsigned int xb_report_cnt = 0;
+static unsigned int seq_next_report(unsigned int in_blk, unsigned int blk_len, unsigned int fp)
+{
+    (void)in_blk; (void)blk_len;
+    if (fp / XBLK >= xb_report_cnt + 32u) { xb_report_cnt = fp / XBLK; return 1u; }
+    return 0u;
+}
+
 static void ota_xmodem_recv(unsigned int total_size)
 {
     extern volatile unsigned char g_ota_rx_lock;   /* v217：drv_uart.c */
@@ -324,6 +332,13 @@ static void ota_xmodem_recv(unsigned int total_size)
         }
         blk[in_blk++] = c;
         if (in_blk < blk_len) continue;
+
+        /* v218：块级观测（复现 OTA×WiFi 竞态）——每 32 块打 seq/进度 */
+        if ((seq_next_report(in_blk, blk_len, file_pos)) != 0u) {
+            bt_str("[xb] n="); bt_num(file_pos / XBLK);
+            bt_str(" fp="); bt_num(file_pos);
+            bt_str("\r\n");
+        }
 
         /* 块收满 */
         unsigned int data_len = (blk_type == XSTX) ? XBLK : 128u;
