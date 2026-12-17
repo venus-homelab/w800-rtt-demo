@@ -552,27 +552,34 @@ static void mqtt_thread_entry(void *arg)
     }
     ipaddr = ((unsigned)seg[0]) | ((unsigned)seg[1] << 8) | ((unsigned)seg[2] << 16) | ((unsigned)seg[3] << 24);
 
+    bt_str("[m1]");                               /* v198：线程进入标记 */
     fd = socket(2, 1, 0);
     if (fd < 0) { bt_str("[mqtt] socket FAIL\r\n"); g_mqtt_run = 0; return; }
+    bt_str("[m2]");                               /* v198：socket OK */
     rt_memset(sa, 0, sizeof(sa));
     sa[1] = 2;
     sa[2] = (unsigned char)(g_mqttc_port >> 8); sa[3] = (unsigned char)(g_mqttc_port & 0xFF);
     sa[4] = (unsigned char)(ipaddr & 0xFF); sa[5] = (unsigned char)((ipaddr >> 8) & 0xFF);
     sa[6] = (unsigned char)((ipaddr >> 16) & 0xFF); sa[7] = (unsigned char)((ipaddr >> 24) & 0xFF);
     r = connect(fd, sa, 16);
+    bt_str("[m3]");                               /* v198：connect 返回 */
     if (r != 0) { bt_str("[mqtt] connect FAIL r="); bt_num((unsigned)(-r)); bt_str("\r\n");
                   close(fd); g_mqtt_run = 0; return; }
     send(fd, conn, 18, 0);
+    bt_str("[m4]");                               /* v198：CONNECT 已发 */
     for (spin = 0; spin < 200; spin++) {               /* 2s 等 CONNACK */
         got = recv(fd, rx, sizeof(rx), 1);
         if (got >= 0) break;
         rt_thread_mdelay(10);
     }
+    bt_str("[m5]");                               /* v198：CONNACK 等待结束 */
     if (got < 4 || rx[0] != 0x20 || rx[3] != 0) {
         bt_str("[mqtt] CONNACK FAIL\r\n"); close(fd); g_mqtt_run = 0; return;
     }
     send(fd, sub, sizeof(sub), 0);
+    bt_str("[m6]\r\n");                           /* v198：SUBSCRIBE 已发 */
     bt_str("[mqtt] online (sub w800/cmd, telemetry w800/state)\r\n");
+    bt_str("[m7]\r\n");                           /* v198：进入主循环 */
     while (g_mqtt_run) {
         got = recv(fd, rx, sizeof(rx), 1);
         if (got > 0) {
