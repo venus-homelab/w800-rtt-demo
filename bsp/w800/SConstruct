@@ -53,7 +53,10 @@ print('[ver] build version = v%s' % _VER)
 
 EH_WRAPS = [
     'wpa_sm_set_pmk',
-
+    # v199：抓 type=0 tcpip_msg 投放者（观测，不改路径）
+    'sys_mbox_post',
+    'sys_mbox_trypost',
+    'sys_mbox_trypost_fromisr',
 ]
 for _s in EH_WRAPS:
     env['LINKFLAGS'] += ' -Wl,--wrap=' + _s
