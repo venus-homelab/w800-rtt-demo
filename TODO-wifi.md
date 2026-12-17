@@ -56,14 +56,26 @@ L190(sys_timeout 链)/L753(pbuf_free ref==0) 全部在 tcpip_thread，
   bb_put 下标钳制；mbox 墓地类型校验；IRQ 栈 8192。
 - ⚠️未解：首连后路由器 ARP 流量下的 L426 仍可复现（概率性）。
 
+**v249~v251 补充（同夜）**：
+- [mb!] drop 实锤：tcpip mbox 里出现 type=0x7f8/2040（合法 0..6）+
+  m1=0x735b03d（非堆非代码的数据碎片）= 消息块被写花实锤。
+- ❌ COMPREHENSIVE 块哨兵（wm_heap_patch 的 header/tailer magic）：
+  宏改变 wm_heap_block_t 布局后 libwm_heap.a 未覆盖函数按旧布局访问
+  → dt/nvs 全挂 boot 即死。【堆库混编下块哨兵不可行，已回退】。
+- ❌ IPv6 RA 假说：wmsdk.config 里 CONFIG_LWIP_ENABLE_IPV6 本来就没开。
+- v251（回退净版）：got ip 5s 正常，首连流量下 L753(pbuf ref==0)
+  仍概率复现——pbuf 生命周期/踩踏与 L426 同源。
+- ✅ 留存：fetch 的 [mb!] drop 已带 msg 指针+块内容 dump（v249），
+  下次复现发日志即可定性「队列指针被改 vs 块内容被写花」。
+
 **下一步**（按优先级）：
 1. 精准抓现场：在 tcpip_thread_handle_msg 间接调用点前后，用【同一个】
    msg 指针连续两次读 m2 对拍（无打印，存全局，坏时 X 带出）。
 2. 查 RX 帧长度链：驱动 buf_len → pbuf_alloc 尺寸 → memcpy 累进的
    一致性（需 wrap 或补丁驱动，blob 内无源码则用网络侧抓包对照）。
-3. wm_heap 块头哨兵（heap 内部视角）：哪个 alloc 块被谁写穿，
-   owner file:line（G-44 机制现成）。
-4. 网络侧抓包：复现时路由器侧是否在发异常 ARP/DHCP（如超长帧）。
+3. 网络侧抓包：复现时路由器侧是否在发异常 ARP/DHCP（如超长帧）。
+4. 若要做块哨兵：先彻底隔离 libwm_heap.a（patch 全套符号 + 排除重复
+   成员），否则布局混编必炸（v250 教训）。
 
 ## 专项四：杂项遗留（低优先级）
 

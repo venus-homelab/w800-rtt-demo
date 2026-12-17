@@ -66,6 +66,10 @@ group_shim = DefineGroup('Phase2Shim', ['sdk_shim.c'], depend = [''],
                          LOCAL_CPPPATH = INCS,
                          LOCAL_CFLAGS = ' -O0' + SHIM_CFLAGS)
 
+# v250-revert：COMPREHENSIVE 块哨兵实验失败回退——宏改变 wm_heap_block_t
+# 布局后，libwm_heap.a 内未被 patch 覆盖的内部函数按旧布局访问 →
+# dt/nvs 全挂（boot 即死）。块哨兵方案需先彻底排除 SDK 堆库混编，
+# 现状下不可行，教训入 TODO 专项三。
 # 合成一个列表再 Return 名字：bsp/w800/SConscript 那边是 objs = objs + SConscript(...)，
 # 一次 Return 多个名字会拿到 tuple，list + tuple 直接 TypeError
 objs = group + group_shim

@@ -351,9 +351,20 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
             extern void bt_hex(unsigned int v);
             g_bad_mbox_drop++;
             if ((g_bad_mbox_drop & 0x7u) == 1u) {
-                bt_str("[mb!] drop type="); bt_hex(ty);
+                /* v249：drop 现场定性——msg 指针本身 + 块内 8 字 dump。
+                 * 指针非 0x2003xxxx/非 memp 区 = 队列里的指针值被改；
+                 * 指针合法但内容是帧头/日志串 = 消息块被写花。 */
+                int q;
+                bt_str("[mb!] drop msg=");
+                bt_hex((unsigned int)(unsigned long)*msg);
+                bt_str(" type="); bt_hex(ty);
                 bt_str(" m1="); bt_hex(mw[1]);
                 bt_str(" n="); bt_hex(g_bad_mbox_drop);
+                bt_str("\r\n  blk:");
+                for (q = -2; q < 10; q++) {
+                    bt_hex(mw[q]);
+                    bt_str(q == 7 ? "\r\n  +32:" : " ");
+                }
                 bt_str("\r\n");
             }
             *msg = RT_NULL;
