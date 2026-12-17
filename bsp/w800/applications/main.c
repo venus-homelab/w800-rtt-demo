@@ -481,6 +481,11 @@ extern long send(int, const void *, unsigned long, int);   /* v193：文件级�
  * 收包解析只认固定小包（SUBACK/PINGRESP/短消息 PUBLISH），rx 缓冲 96B。
  * 关停走 g_mqtt_run=0：线程内发 DISCONNECT 自退，不依赖外部杀线程。 */
 static volatile unsigned char g_mqtt_run = 0;
+/* v202：mqttctl 改静态线程（对齐 led 线程模式）——v201 实测 create+8K 栈
+ * 分配的线程在 socket() 内静默消失（无 FAIL 打印/无断言=PC 跑飞），
+ * 先排除 rt_thread_create 堆栈分配因素。 */
+static struct rt_thread mqttctl_thread;
+static char mqttctl_stack[8192] __attribute__((aligned(8)));
 
 static void mqtt_pub_topic(int fd, const char *topic, const char *payload, int retained)
 {
@@ -625,11 +630,13 @@ static void mqtt_ctrl_start(const char *ip, int port)
     { unsigned int k = 0; while (ip[k] && k < 23) { g_mqttc_ip[k] = ip[k]; k++; } g_mqttc_ip[k] = 0; }
     g_mqttc_port = port;
     g_mqtt_run = 1;
-    /* v197：栈 4096→8192——v196 实测 mqttctl 线程消失(th: mqttp=(none) 且
-     * run=1)，lwIP socket 首次调用链深（netconn+memp+timer），4K 不够。 */
-    rt_thread_t tid = rt_thread_create("mqttctl", mqtt_thread_entry, RT_NULL, 8192, 13, 10);
-    if (tid) { rt_thread_startup(tid); }
-    else { g_mqtt_run = 0; bt_str("[mqtt] thread create FAIL\r\n"); }
+    /* v202：静态 init+startup（替代 create——见上方 v202 注释） */
+    {
+        rt_err_t r = rt_thread_init(&mqttctl_thread, "mqttctl", mqtt_thread_entry, RT_NULL,
+                                    mqttctl_stack, sizeof(mqttctl_stack), 13, 10);
+        if (r == RT_EOK) { rt_thread_startup(&mqttctl_thread); }
+        else { g_mqtt_run = 0; bt_str("[mqtt] thread init FAIL\r\n"); }
+    }
 }
 
 
