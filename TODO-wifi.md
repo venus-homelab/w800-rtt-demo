@@ -6,6 +6,22 @@
 
 ---
 
+## 专项〇：启动自动连接 + MQTT 自启（v253~v257，未完待续 2026-12-18 深夜）
+
+**已落地**：wifi_config.h 机制（__has_include 探测+gitignore+example）；
+autostart 线程（8s 延迟→smoke_entry 连接→轮询 GOT_IP→MQTT_EN 则自启）；
+smoke_entry 装配互斥闸（v256：autostart 与手动 wifi 并发进装配流竞态→崩）；
+autost 栈 4K→16K（v257：装配链深调用溢出 4K 栈→复位）。
+
+**未解（明天第一件事）**：v257 OTA 后设备静默（0 字节，连 banner 都无），
+autost 链路未验证成功。设备或处于复位循环/UART 死状态。
+**恢复路径**：长按 RESET 3s → python3 tools/flash-full.py（弹幕逮复位刷
+v257 固件）；若仍异常 → git checkout v252 重打包刷回（已验证稳定）。
+**排查方向**：① autost(rt18) 与 ota(rt17) 的命令通道竞争；② smoke 装配
+在 autost 语境下的其他隐含假设（kicker/心跳归属）；③ mqtt_app 拆分后
+INIT_APP_EXPORT 执行序。**备选**：autostart 退回「只置标志、由 ota 线程
+代跑连接」（连接沿用已验证的 ota 语境）。
+
 ## 专项一：OTA×WiFi 竞态（✅ v252 已修复，2026-12-18）
 
 **根因**：UART RX FIFO 仅 64B≈5.5ms 容量（115200bps），靠 ota 线程轮询
