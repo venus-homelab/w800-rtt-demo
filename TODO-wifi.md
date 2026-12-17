@@ -349,3 +349,23 @@ PMK 预算(v159)
   断言风暴实锤）。stop 路径必须等线程死透再允许 start（或重启）。
 - [x] 版本号机制落地（VERSION+hook+注入）；遗留：scons 在 commit 前 → 固件标号落后一，
   方案：pre-commit bump 改 post-commit。
+
+## 2026-12-18（抓捕第二日）
+- [x] **WDT 挂死自愈链路建成**：v210 判据有盲区（tick 死→g_wdt_gap 冻结→WDT IRQ 独立
+  活着永远读"新鲜"值→永久续命，实测 260s 仍静默）→ v211 正解：主循环直接
+  g_hb_seq++（不经中断），handler 跨 expiry#1 快照比对，30s 零进展即放行
+  expiry#2 硬件复位。
+- [x] **recv 重复返回 bug 实锤+绕开**：ss 显示 broker→设备全程只发 51B，但设备
+  recv 出 4638 条 CONNACK——MSG_DONTWAIT 路径 netconn 接收队列 pbuf 不推进。
+  v212 改 SO_RCVTIMEO 阻塞 recv（标准消费路径）+ 连接判死重连计数。
+- [x] **dbg sys 护身符默认开**（v213）：三次复现"开着全链通、关着线程卡 connect"，
+  = post→sem_wait 窗口的时序竞态实证。根治（sys_arch 并发审计）另立专项。
+- [ ] **重大怀疑：路由器被今日测试搞进异常态**——设备今日反复连断 20+ 次（AGENTS
+  纪律明示勿频繁重连）。症状：reason 203（4-way 失败）、DHCP 偶发失败、
+  lwIP 断言族随机引爆（L253/L365/L426/L190 全 tcpip_thread，指向内部结构被
+  异常帧/状态踩）。**下一步：换手机热点（redmi/88889999）对照**——热点下稳定
+  =路由器侧实锤；热点下也炸=固件问题，继续抓踩踏者。
+- [x] build_version.h 出跟踪；版本 bump 迁 post-commit（固件标号=编译时 VERSION，
+  不再落后一位）。
+- [ ] **lwIP 断言族根源踩踏者**（sys_timeout 链/memp 池/arp 表被踩）——热点对照后
+  若仍在，方案：memp 池哨兵 + 抓 INPKT 路径（WiFi RX 中断 alloc/投递）。
