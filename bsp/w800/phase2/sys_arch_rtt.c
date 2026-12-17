@@ -295,42 +295,32 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
      * 空转下一轮而非撞断言。type 若恒为 8(EXIT 未编译)/随机值,
      * 分别指向"deinit 竞态"和"msg 结构体被踩"。 */
     {
-        /* v195（2026-12-17）：拦截器【丢弃】撤销，降级为纯观测。
-         * 实锤链：type=0 消息 m1=m3=0x08062cb4=lwip_netconn_do_close ——
-         * 它是 SDK lwIP 的 netconn API 消息（函数指针先行布局），本就合法；
-         * v184 按 lwIP 2.x type-first 布局误判丢弃 → 常驻 MQTT 线程的
-         * API 完成信号被打包在被丢消息里 → netconn 死等 → ARP/socket/
-         * shell 渐进雪崩全死。当初防的 L253 断言真因（tcpip 栈小）v185
-         * 已根治。打印限频 1/8 防 v107 式刷屏。 */
-        extern void bt_str(const char *s);
-        extern void bt_hex(unsigned int v);
+        /* v200（2026-12-17）：拦截器正解——【合法区间是 0..6，不是 1..7】。
+         * v199 wrap sys_mbox_post 抓到投放者= tcpip_send_msg_wait_sem+0x60
+         * （lwIP 核心标准 API 投递），对照 lwIP 枚举：
+         *   TCPIP_MSG_API=0, API_CALL=1, INPKT=2, TIMEOUT=3,
+         *   UNTIMEOUT=4, CALLBACK=5, CALLBACK_STATIC=6
+         * type=0 就是最普通的 netconn API 消息，union{function,msg} 布局
+         * 与 m1=do_xxx/m2=api_msg 指针完全吻合——那条消息从来就健康。
+         * 三态死因重写：v194 丢弃合法消息→netconn 死等雪崩；v195 放行
+         * 本身正确（当时崩是 mqtt 线程 4K 栈溢出踩 memp）；v196 把 0 改写
+         * 成 1(API_CALL)→tcpip 线程按 {fn,arg,sem} 解 {fn,msg}→野 sem→X。
+         * 现行策略：0..6 全放行（lwIP 自己处理），>6 真·越界丢弃防崩。 */
         unsigned int *mw = (unsigned int *)*msg;
         unsigned int ty = mw ? mw[0] : 0xFFFFFFFFu;
         g_bad_mbox_msg++;
-        if (mw && (ty == 0 || ty > 7)) {
+        if (mw && ty > 6u) {
+            extern void bt_str(const char *s);
+            extern void bt_hex(unsigned int v);
             g_bad_mbox_drop++;
-            /* v196：type=0 且 m1 是 flash 函数指针 → SDK 投递丢失 type 的
-             * netconn API 消息（m1=do_close/do_xxx，m2=RAM api_msg 指针）。
-             * 实锤两条死法：丢弃→API 完成信号丢→netconn 死等雪崩（v194）；
-             * 放行→lwIP 2.x 断言崩→DT 半坏→WiFi 配置丢（v195）。
-             * 第三态：修好 type 再放行。其余越界照旧丢弃防崩。 */
-            if (ty == 0 && mw[1] >= 0x08000000u && mw[1] < 0x08200000u) {
-                mw[0] = 1u;                      /* TCPIP_MSG_API */
-                if ((g_bad_mbox_drop & 0x7u) == 1u) {
-                    bt_str("[mb!] repair->API fn="); bt_hex(mw[1]);
-                    bt_str(" n="); bt_hex(g_bad_mbox_drop);
-                    bt_str("\r\n");
-                }
-            } else {
-                if ((g_bad_mbox_drop & 0x7u) == 1u) {
-                    bt_str("[mb!] drop type="); bt_hex(ty);
-                    bt_str(" m1="); bt_hex(mw[1]);
-                    bt_str(" n="); bt_hex(g_bad_mbox_drop);
-                    bt_str("\r\n");
-                }
-                *msg = RT_NULL;
-                return SYS_ARCH_TIMEOUT;
+            if ((g_bad_mbox_drop & 0x7u) == 1u) {
+                bt_str("[mb!] drop type="); bt_hex(ty);
+                bt_str(" m1="); bt_hex(mw[1]);
+                bt_str(" n="); bt_hex(g_bad_mbox_drop);
+                bt_str("\r\n");
             }
+            *msg = RT_NULL;
+            return SYS_ARCH_TIMEOUT;
         }
     }
     {
