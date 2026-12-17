@@ -53,6 +53,15 @@ print('[ver] build version = v%s' % _VER)
 
 EH_WRAPS = [
     'wpa_sm_set_pmk',
+    # v231：struct netif 生命线守卫（L426=netif->hwaddr_len!=6 断言取证）。
+    # netif_add 是 ELF 里唯一的 netif 登记点（实锤 nm 唯一 sink），
+    # etharp_input/ethernet_input 是 INPKT 消息的实际消费路径。
+    'netif_add',
+    'etharp_input',
+    'ethernet_input',
+    'etharp_query',
+    'etharp_output',
+    'wm_netif_delif_lwip',
     # v201：mbox wrap 观测层临时撤除（对照实验——判定 v200 的 WiFi 203 断链
     # 是否由 wrap 层引起。v199 抓投放者的使命已完成：tcpip_send_msg_wait_sem）
 ]
