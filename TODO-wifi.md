@@ -307,3 +307,18 @@ PMK 预算(v159)
 - boot 只剩 [conn]/[I]/[hfix]/[F] 等关键行，DHCP 全程 2.7s（"慢"也是踩踏病征）。
 - ft 区被 app 覆盖 → tx_gain 全 0xFF（driver_w800.c def_gain 初值无兜底）：
   **遗留隐患**（近距离无感，远距离/需要功率时可能是新坑）。
+
+## 2026-12-17 深夜新增（MQTT 远程控制攻坚现场）
+- [ ] **type=0 tcpip_msg 投放者定位**：每次 socket 操作必现一条 type=0 消息
+  （m1=netconn do_xxx 函数指针，m2=RAM api_msg）→ SDK 投递丢 type 字段。
+  三态全死：丢弃→API 死等雪崩(v194)；放行→L253 断言(v195)；修 type→X 风暴(v196/8)。
+  结论：投放者本身就是堆破坏者，修 type 治标不治本。**下一步：wrap sys_mbox_post 抓 caller**。
+- [ ] **wm_heap 结构损坏断言**：`file: phase2/wm_heap_patch.` 行号被串口截断，
+  加宽 assert 打印定位损坏点。怀疑与 type=0 投放者同源。
+- [ ] **OTA×WiFi 竞态**：干净 RESET 后 OTA ✓ 稳定（v194→v195、v197→v197 复验）；
+  跑过 WiFi 后 OTA 必假 ACK + 设备死（shell/ota 线程抢 UART RX 字节嫌疑）。
+  纪律：OTA 前必须干净复位（tools/ota-full-test.py 单线程全程读端口版可用）。
+- [ ] **版本号错位**：scons 在 commit 前跑 → 固件字符串永远落后一（v198 显示 v197）。
+  方案：pre-commit bump 改 post-commit bump，或编译时读 git 短哈希。
+- [x] LED 本地控制（led on/off/blink）✓；g_led_mode 汇点就绪，等 MQTT 链路通了远程即插即用。
+- [x] OTA 自升级链路 ✓（v0.5.0 tag；reason=5+自搬+重启全链实测）。
