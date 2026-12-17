@@ -588,6 +588,12 @@ static void mqtt_thread_entry(void *arg)
     while (g_mqtt_run) {
         got = recv(fd, rx, sizeof(rx), 1);
         if (got > 0) {
+            /* v203：recv 观测——首字节 MQTT 报文类型（SUBACK=0x90/PUBLISH=0x30/
+             * PINGRESP=0xD0），验证 broker 是否接受订阅、命令是否到达 */
+            { extern void bt_str(const char *s); extern void bt_hex(unsigned int v);
+              extern void bt_num(unsigned int v);
+              bt_str("[m8] t="); bt_hex(rx[0] & 0xFF);
+              bt_str(" len="); bt_num((unsigned)got); bt_str("\r\n"); }
             if (mqtt_topic_is((const char *)rx, got, "w800/cmd")) {
                 mqtt_ctrl_apply((const char *)rx, got);
                 bt_str("[mqtt] cmd applied, mode="); bt_num(g_led_mode); bt_str("\r\n");
