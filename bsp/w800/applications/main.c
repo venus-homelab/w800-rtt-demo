@@ -839,6 +839,17 @@ static void ota_cmd_exec(const char *line)
          * `wifi scan` = B 路线直驱扫描（nm sync 死等绕行） */
         extern void smoke_entry(const char *ssid, const char *pwd);
         extern void scan_probe(void);
+        if (strncmp(line, "wifi stop", 9) == 0) {
+            /* v221：仅断开 station（OTA×WiFi 竞态诊断——断开后静置观察
+             * 是否仍延迟死：是=死因在断开后的 SDK 行为，与 OTA 无关） */
+            extern int wm_nm_stop_wifi_station(void);
+            extern int wm_nm_get_wifi_station_state(void);
+            int st = wm_nm_get_wifi_station_state();
+            int rs = wm_nm_stop_wifi_station();
+            bt_str("[wifi] stop st="); bt_num((unsigned)st);
+            bt_str(" ret="); bt_num((unsigned)(rs < 0 ? -rs : rs)); bt_str("\r\n");
+            return;
+        }
         /* 备份入库时已按仓库规则脱敏：原为家里测试 AP 的 SSID/密码默认值。
         真机调试时用 `wifi <ssid> <pwd>` 现场指定即可。 */
         const char *ssid = "<test-ap-ssid>";
