@@ -16,7 +16,13 @@
 #endif
 
 #ifndef CONFIG_ARCH_INTERRUPTSTACK
-#define CONFIG_ARCH_INTERRUPTSTACK  4096
+ /* v246：4096→8192 区分实验——L426/L1661 参数寄存器随机坏成小值（如 6），
+ * 怀疑 IRQ 栈(4KB)在深层 ISR 链(WiFi MAC/SEC/DMA + tick 嵌套)溢出：
+ * 中断保存/恢复的线程寄存器现场被 ISR 自己的帧覆盖 → 恢复后线程语境
+ * 寄存器坏 → lwIP 传参坏。热点(中断少)稳、路由器(流量大)崩亦吻合。
+ * 另：g_intstackalloc 后紧贴 idle_thread(0x20006e90)/rt_interrupt_nest/
+ * rt_log_buf 等关键全局，溢出直接踩内核。 */
+#define CONFIG_ARCH_INTERRUPTSTACK  8192
 #endif
 
     .section .vectors

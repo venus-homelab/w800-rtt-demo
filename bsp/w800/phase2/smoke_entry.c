@@ -89,6 +89,10 @@ static char __smk_cinit_end[0];
 /* v186：smk 日志门控（用户要求默认关、shell 可开）——
  * [smk] 全量改走 smk_p()；boot/wifi 关键信息看 [conn]/[I] 即可。 */
 volatile int g_smk_log_en = 0;
+/* v247：装配期日志统一门控（dbg boot 切换 bit4）——默认静音 */
+extern volatile unsigned int g_dbg_mask;
+#define BOOTLOG(...)  do { if (g_dbg_mask & 0x10u) rt_kprintf(__VA_ARGS__); } while (0)
+
 #define smk_p(fmt, ...)   do { if (g_smk_log_en) rt_kprintf(fmt, ##__VA_ARGS__); } while (0)
 
 static void components_init_walk(void)
@@ -209,12 +213,12 @@ static void conn_thread_entry(void *param)
      * （wm_wifi.h:330），替代 v43/v45 的 blob 黑魔法探针（那两条都炸）。 */
     {
         int psr = wm_wifi_set_ps(WM_WIFI_PS_NONE);
-        rt_kprintf("[conn] set_ps(NONE) ret=%d\n", psr);
+        BOOTLOG("[conn] set_ps(NONE) ret=%d\n", psr);
     }
     {
         int ret = wm_nm_start_wifi_station(&cfg);
         smk_led_blink(2);
-        rt_kprintf("[conn] nm start ret=%d\n", ret);
+        BOOTLOG("[conn] nm start ret=%d\n", ret);
     }
     {
         int i;
@@ -233,18 +237,18 @@ static void conn_thread_entry(void *param)
             if (st_now == 3) {
                 extern int wm_nm_stop_wifi_station(void);
                 int dr = wm_nm_stop_wifi_station();
-                rt_kprintf("[conn] DISCONNECTED detected t=%ds, stop ret=%d\n", i, dr);
+                BOOTLOG("[conn] DISCONNECTED detected t=%ds, stop ret=%d\n", i, dr);
                 break;
             }
             extern int send_to_wpa_supplicant_ctrl_iface(int type, const char *cmd, void *extra);
             int wr = send_to_wpa_supplicant_ctrl_iface(1, "PING", RT_NULL);
             if (i % 10 == 0)
-                rt_kprintf("[conn] t=%ds state=%d PING=%d\n", i, st_now, wr);
+                BOOTLOG("[conn] t=%ds state=%d PING=%d\n", i, st_now, wr);
             rt_thread_mdelay(1000);
         }
         {
             int st = wm_nm_get_wifi_station_state();
-            rt_kprintf("[conn] state after 30s = %d (0=init 2=CONNECTED 4=GOT_IP)\n", st);
+            BOOTLOG("[conn] state after 30s = %d (0=init 2=CONNECTED 4=GOT_IP)\n", st);
             /* v140：未 GOT_IP 则断开+堆快照（隔离重试泄漏实验）。
              * 断开后由外部 shell 重发 wifi 命令控制重试次数。 */
             if (st != 4) {
@@ -252,7 +256,7 @@ static void conn_thread_entry(void *param)
                 int dr = wm_nm_stop_wifi_station();
                 rt_thread_mdelay(500);   /* 等 free 完成 */
                 unsigned int *h = (unsigned int *)0x20009698;   /* wm_heaps */
-                rt_kprintf("[conn] stop ret=%d wm_heap: free=%u allocs=%u frees=%u\n",
+                BOOTLOG("[conn] stop ret=%d wm_heap: free=%u allocs=%u frees=%u\n",
                            dr, h[1], h[3], h[4]);
             }
         }
@@ -270,7 +274,7 @@ static void conn_thread_entry(void *param)
         int r2;
         smk_led_gpio_report("pre-E-plan");
         smk_led_blink(3);
-        rt_kprintf("[conn] E 计划直连 wifi 层（nm_start 后立即，不等 15s）\n");
+        BOOTLOG("[conn] E 计划直连 wifi 层（nm_start 后立即，不等 15s）\n");
         {
             wm_wifi_config_t wcfg;
             rt_memset(&wcfg, 0, sizeof(wcfg));
@@ -284,16 +288,16 @@ static void conn_thread_entry(void *param)
             r2 = wm_wifi_set_config(WM_WIFI_IF_STA, &wcfg);
         }
         smk_led_blink(1);
-        rt_kprintf("[conn]    E25 set_config ret=%d\n", r2);
+        BOOTLOG("[conn]    E25 set_config ret=%d\n", r2);
         r2 = wm_wifi_connect();
         smk_led_blink(2);
-        rt_kprintf("[conn]    E25 wm_wifi_connect ret=%d\n", r2);
+        BOOTLOG("[conn]    E25 wm_wifi_connect ret=%d\n", r2);
     }
     /* 连接窗口收尾（G-20 兜底已内联进 rf53 kicker；rev2 kicker 常驻不退出） */
     {
         extern volatile unsigned char g_ota_busy;
         g_ota_busy = 0;
-        rt_kprintf("[conn] done, conn window close (busy=0)\n");
+        BOOTLOG("[conn] done, conn window close (busy=0)\n");
     }
     /* 线程到此自行退出（RTT 中线程返回=删除） */
 }
@@ -401,7 +405,7 @@ static void g8_watch_entry(void *p)
         unsigned int *wpa = (unsigned int *)smk_task_find_param("wpa_supplicant");
         if (wpa && wpa[0]) {
             unsigned int sv = wpa[0];
-            rt_kprintf("[G14] wpa task 现 @t+%ds task_arg=%p sync=%p\n",
+            BOOTLOG("[G14] wpa task 现 @t+%ds task_arg=%p sync=%p\n",
                        i + 4, (void *)wpa, (void *)sv);
             if (sv >= 0x20000000u && sv < 0x20050000u &&
                 (((struct rt_object *)sv)->type & 0x7Fu) == 2u) {
@@ -409,11 +413,11 @@ static void g8_watch_entry(void *p)
                 {
                     extern int wm_os_internal_sem_release(void *sem);
                     int r14 = wm_os_internal_sem_release((void *)sv);
-                    rt_kprintf("[G14] release ret=%d -> wifi_init acquire 应醒\n", r14);
+                    BOOTLOG("[G14] release ret=%d -> wifi_init acquire 应醒\n", r14);
                     wpa_released = 1;
                 }
             } else {
-                rt_kprintf("[G14] BAD sync=%08x — skip (G-39 safe)\n", sv);
+                BOOTLOG("[G14] BAD sync=%08x — skip (G-39 safe)\n", sv);
             }
             break;
         }
@@ -630,7 +634,7 @@ static void g8_watch_entry(void *p)
 
 static void g3_probe_entry(void *p)
 {
-    rt_kprintf("[G3] entry_r0=%p want=0x61c3aa5 %s\n", p,
+    BOOTLOG("[G3] entry_r0=%p want=0x61c3aa5 %s\n", p,
                (rt_uintptr_t)p == 0x61C3AA5u ? "PASS" : "***FAIL***");
 }
 
@@ -668,14 +672,14 @@ void smoke_entry(const char *ssid, const char *pwd)
 
     if (assembled) {
         /* 已装配过：只发连接请求（重复 init 大多防重入，但没必要再走） */
-        rt_kprintf("[wifi] already assembled(assembled=%d @%p), connect %s\n",
+        BOOTLOG("[wifi] already assembled(assembled=%d @%p), connect %s\n",
                    assembled, (void *)&assembled, ssid);
         {
             /* 参数闭环探针（排查 wpa task_arg 读取垃圾） */
             rt_thread_t pt = rt_thread_create("pprobe", param_probe_entry,
                                               (void *)0xDEADBEEFu, 1024, 20, 10);
             if (pt) { rt_thread_startup(pt); rt_thread_mdelay(100); }
-            else rt_kprintf("[pprobe] create fail\n");
+            else BOOTLOG("[pprobe] create fail\n");
         }
         {
             /* v111：这里也补 v85 的空密码→NULL 转换（v85 只修了 conn 线程
@@ -684,7 +688,7 @@ void smoke_entry(const char *ssid, const char *pwd)
             struct { const char *ssid; const char *pwd; } cfg =
                 { ssid, (pwd[0] ? pwd : RT_NULL) };
             int ret = wm_nm_start_wifi_station(&cfg);
-            rt_kprintf("[wifi] start ret=%d state=%d\n", ret, wm_nm_get_wifi_station_state());
+            BOOTLOG("[wifi] start ret=%d state=%d\n", ret, wm_nm_get_wifi_station_state());
         }
         return;
     }
@@ -726,7 +730,7 @@ void smoke_entry(const char *ssid, const char *pwd)
                 hx[k * 2 + 1] = hc[g_forced_pmk[k] & 0xf];
             }
             hx[64] = 0;
-            rt_kprintf("[pmk] precomputed(after-soc) ssid=%s pmk=%s\r\n", g_conn_ssid, hx);
+            BOOTLOG("[pmk] precomputed(after-soc) ssid=%s pmk=%s\r\n", g_conn_ssid, hx);
         }
     }
     smk_p("[smk] 0.5 log_port_init\n");
@@ -821,12 +825,12 @@ void smoke_entry(const char *ssid, const char *pwd)
         volatile unsigned int *VIC_ISPR = (volatile unsigned int *)0xE000E200u;
         volatile unsigned int *VIC_IABR = (volatile unsigned int *)0xE000E300u;
         unsigned int iser0 = VIC_ISER[0], ispr0 = VIC_ISPR[0], iabr0 = VIC_IABR[0];
-        rt_kprintf("[irq] before: iser=%08x ispr=%08x iabr=%08x\n", iser0, ispr0, iabr0);
+        BOOTLOG("[irq] before: iser=%08x ispr=%08x iabr=%08x\n", iser0, ispr0, iabr0);
         VIC_ICER[0] = (1u << 10) | (1u << 11);   /* I2C + ADC */
         VIC_ISER[0] |= (1u << 1) | (1u << 2) | (1u << 3) |
                        (1u << 4) | (1u << 5) | (1u << 6) | (1u << 7) |
                        (1u << 8) | (1u << 9);
-        rt_kprintf("[irq] mask I2C/ADC + enable MAC/RF/SEC/DMA: iser=%08x ispr=%08x iabr=%08x\n",
+        BOOTLOG("[irq] mask I2C/ADC + enable MAC/RF/SEC/DMA: iser=%08x ispr=%08x iabr=%08x\n",
                    VIC_ISER[0], VIC_ISPR[0], VIC_IABR[0]);
     }
 
@@ -1080,7 +1084,7 @@ void smoke_entry(const char *ssid, const char *pwd)
  * 在 wifi 命令里同步调用：创建后 mdelay 100 让新线程跑完再返回。 */
 static void param_probe_entry(void *p)
 {
-    rt_kprintf("[pprobe] got=%08x want=deadbeef %s\n", (unsigned)(rt_uintptr_t)p,
+    BOOTLOG("[pprobe] got=%08x want=deadbeef %s\n", (unsigned)(rt_uintptr_t)p,
                ((rt_uintptr_t)p == 0xDEADBEEFu) ? "PASS" : "***FAIL***");
 }
 

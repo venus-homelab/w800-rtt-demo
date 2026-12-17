@@ -1096,7 +1096,7 @@ static void ota_cmd_exec(const char *line)
             if (*a == 0 || line_is(a, "status")) {
                 bt_str("\r\n[dbg] mask=0x");
                 bt_hex(g_dbg_mask);
-                bt_str(" (bit0=logDEBUG bit1=sysfetch bit2=semwait bit3=rxecho)\r\n");
+                bt_str(" (bit0=logDEBUG bit1=sysfetch bit2=semwait bit3=rxecho bit4=boot)\r\n");
             } else if (line_is(a, "on") || line_is(a, "all")) {
                 g_dbg_mask = 0x7;
                 bt_str("\r\n[dbg] ALL ON (log=DEBUG, sys on)\r\n");
@@ -1130,6 +1130,11 @@ static void ota_cmd_exec(const char *line)
                 g_dbg_mask ^= 0x8;
                 bt_str("\r\n[dbg] rx echo ");
                 bt_str((g_dbg_mask & 0x8) ? "ON\r\n" : "OFF\r\n");
+            } else if (line_is(a, "boot")) {
+                /* v247：bit4=装配期日志（[conn]/[irq]/[hfix]/[pmk]/[sys]mbox 等） */
+                g_dbg_mask ^= 0x10;
+                bt_str("\r\n[dbg] boot log ");
+                bt_str((g_dbg_mask & 0x10) ? "ON\r\n" : "OFF\r\n");
             } else if (line_is(a, "sha1")) {
                 /* v153：wm_drv_sha1_start 调用方跟踪（定位 PBKDF2 干扰源） */
                 extern int g_eh_trace;

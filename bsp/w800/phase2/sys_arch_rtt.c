@@ -26,7 +26,9 @@
 #define SMK_DEBUG 1
 #if SMK_DEBUG
 #include <rthw.h>
-#define SMK_LOG(fmt, ...)   rt_kprintf("[sys] " fmt "\n", ##__VA_ARGS__)
+/* v247：默认静音（dbg boot=bit4 或 dbg sys=bit1 开启） */
+extern volatile unsigned int g_dbg_mask;
+#define SMK_LOG(fmt, ...)   do { if (g_dbg_mask & 0x10u) rt_kprintf("[sys] " fmt "\n", ##__VA_ARGS__); } while (0)
 #else
 #define SMK_LOG(fmt, ...)
 #endif
@@ -149,6 +151,20 @@ static int smk_mbox_new_cnt = 0;
 volatile unsigned int g_bad_mbox_msg = 0;
 volatile unsigned int g_bad_mbox_drop = 0;
 
+/* v248：退役 netif 登记——delif 后 mbox 里残留的旧 INPKT（netif 已 free、
+ * pbuf 引用悬空）被 tcpip 处理 = L753 pbuf double-free / L426 野 netif。
+ * wrap wm_netif_delif_lwip 记录退役指针，fetch 端丢弃指向它的 INPKT。 */
+volatile void *g_netif_retired = 0;
+volatile unsigned int g_retire_drop = 0;
+int __real_wm_netif_delif_lwip(void *netif);
+int __wrap_wm_netif_delif_lwip(void *netif)
+{
+    struct netif *nif = (struct netif *)(*(void **)netif);  /* wm_netif_t{type,netif} */
+    int r = __real_wm_netif_delif_lwip(netif);
+    g_netif_retired = (void *)nif;
+    return r;
+}
+
 err_t sys_mbox_new(sys_mbox_t *mbox, int size)
 {
     rt_mq_t q;
@@ -185,7 +201,20 @@ void smk_mbox_gy_reap(void)
     int k = 0;
     while (k < smk_mbox_gy_n) {
         if (now - smk_mbox_gy_t[k] > 1000u) {
-            rt_mq_delete(smk_mbox_gy_q[k]);
+            /* v239：对齐 sem 墓地（v95/v96）——类型校验+下毒后删。
+             * 裸 rt_mq_delete 对已复用垃圾块 = RT_ASSERT 钩子放行后
+             * 继续摘假 pend 链 → 任意写（乱写手头号嫌疑）。 */
+            rt_mq_t dead = smk_mbox_gy_q[k];
+            if (((struct rt_object *)dead)->type != 6u /* MessageQueue */) {
+                /* 块已被复用/不是 mq：只出墓地，绝不删 */
+                smk_mbox_gy_q[k] = smk_mbox_gy_q[smk_mbox_gy_n - 1];
+                smk_mbox_gy_t[k] = smk_mbox_gy_t[smk_mbox_gy_n - 1];
+                smk_mbox_gy_n--;
+                continue;
+            }
+            rt_mq_delete(dead);
+            /* v245：撤下毒——同 sem 墓地竞态（删后写=踩复用块）。
+             * 迟到 post 由 SMK_MBOX_Q_OK 门控拦。 */
             smk_mbox_gy_q[k] = smk_mbox_gy_q[smk_mbox_gy_n - 1];
             smk_mbox_gy_t[k] = smk_mbox_gy_t[smk_mbox_gy_n - 1];
             smk_mbox_gy_n--;
@@ -309,6 +338,14 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
         unsigned int *mw = (unsigned int *)*msg;
         unsigned int ty = mw ? mw[0] : 0xFFFFFFFFu;
         g_bad_mbox_msg++;
+        /* v248：退役 netif 的残留 INPKT → 丢弃（消息丢一个不崩；
+         * 放行则 tcpip 用野 netif + double-free pbuf = L426/L753） */
+        if (mw && ty == 2u && mw[2] == (unsigned int)(unsigned long)g_netif_retired &&
+            g_netif_retired != 0) {
+            g_retire_drop++;
+            *msg = RT_NULL;
+            return SYS_ARCH_TIMEOUT;
+        }
         if (mw && ty > 6u) {
             extern void bt_str(const char *s);
             extern void bt_hex(unsigned int v);
@@ -325,17 +362,18 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
     }
     {
         /* v108v2：按 tcpip_msg 真实布局解消息（tcpip.c：type 在首字段，
-         * msg 联合体紧随）。type: 1=API 2=API_CALL 3=INPKT 4=TIMEOUT...
-         * 打 type + 各型首函数指针——看 netif_add 的消息有没有来过。 */
+         * msg 联合体紧随）。type: 0=API 1=API_CALL 2=INPKT 3=TIMEOUT...
+         * type=2 时 m2=netif m3=input_fn —— v233 放宽到 1/8 频率。 */
         extern volatile unsigned int g_dbg_mask;
         static unsigned int fc = 0;
         unsigned int *m = (unsigned int *)*msg;
         unsigned int type = m ? m[0] : 0xFFFFFFFFu;
-        if ((g_dbg_mask & 0x2) && ((++fc <= 10) || ((fc & 0x3F) == 1)))
-            rt_kprintf("[sys] fetch #%u type=%u msg=%p fn=%p sem=%p caller=%p\n",
+        if ((g_dbg_mask & 0x2) && ((++fc <= 10) || ((fc & 0x7) == 1)))
+            rt_kprintf("[sys] fetch #%u type=%u msg=%p m1=%p m2=%p m3=%p caller=%p\n",
                        fc, type, (void *)*msg,
+                       (m && type <= 6) ? (void *)m[1] : RT_NULL,
                        (m && type <= 6) ? (void *)m[2] : RT_NULL,
-                       (m && type == 2) ? (void *)m[3] : RT_NULL,
+                       (m && type <= 6) ? (void *)m[3] : RT_NULL,
                        __builtin_return_address(0));
     }
     return 0;
@@ -367,7 +405,6 @@ sys_thread_t sys_thread_new(const char *name, lwip_thread_fn thread, void *arg,
         return RT_NULL;
     return (sys_thread_t)task;
 }
-
 /* ---------- 临界区 ----------
  * v128（重大）：官方 FreeRTOS 版是【全局信号量锁】——但那是配合 FreeRTOS
  * 的任务删除/优先级语义。在本移植里它构成死锁：

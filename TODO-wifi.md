@@ -34,14 +34,36 @@ flash-full；或 RESET 后不碰 WiFi 直接跑 tools/ota-full-test.py）。
 ## 专项三：lwIP 断言族根源踩踏者
 
 **现状**：L253(tcpip_handle_msg)/L365(memp_free 对齐)/L426(etharp_arp表)/
-L190(sys_timeout 链) 全部在 tcpip_thread，指向 lwIP 内部结构被踩。
-dbg sys 打印（bit1）默认开后大幅缓解（v213，时序竞态实证），
-热点下零复现，路由器异常态下频发。
+L190(sys_timeout 链)/L753(pbuf_free ref==0) 全部在 tcpip_thread，
+指向 lwIP 内部结构被踩。热点下零复现，路由器下频发。
 
-**下一步**（路由器重启复测后若仍在）：
-1. memp 池边界哨兵 + 损坏时 dump 写入模式。
-2. 抓 INPKT 路径（WiFi RX 中断 alloc/投递的时序）。
-3. sys_arch 层并发审计（post→sem_wait 竞态窗口）。
+**v231~v248 十八轮取证结论（2026-12-17 深夜，下轮勿重查）**：
+- ✅已排除：RX 驱动 priv（wif+0x94）被改（蹦床全程 priv 正确）；
+  INPKT 消息在队列中被改（fetch 净检全过）；IPC 下毒竞态（撤毒后照旧）；
+  IRQ 栈 4K 溢出（扩 8K 照旧）；watchdog/OTA 无关。
+- ✅实锤：破坏窗口在 tcpip 线程「sys_arch_mbox_fetch 返回 →
+  tcpip_thread_handle_msg 间接调用 input_fn」的微秒级路径，
+  参数寄存器/消息字段被改成小值（如 6，疑似 ARP hlen 字段值）。
+  RX 流量越大越易发（路由器广播 ARP 多）。
+- ⚠️观测层教训（自伤三次，不再重犯）：
+  ① arm 哨兵写栈底=踩活动栈帧（线程已 startup）；
+  ② idle(512B 栈) 里 rt_kprintf 长格式=栈溢出，格式串内容写进 .bss
+     （被踩内容里的 "[ng]"/"[sys]" 是诊断自己的栈残留，非真凶）；
+  ③ IPC 删后写 type 墓碑=free 后竞态写复用块。
+- ✅已保留的净改善（v247/v248）：打印量全静音后 stop/重连/二次 got ip
+  曾全通（时序敏感，打印本身是干扰源之一）；退役 netif 的残留 INPKT
+  在 fetch 端拦截（g_retire_drop，针对 L753/L426 的 stop 场景）；
+  bb_put 下标钳制；mbox 墓地类型校验；IRQ 栈 8192。
+- ⚠️未解：首连后路由器 ARP 流量下的 L426 仍可复现（概率性）。
+
+**下一步**（按优先级）：
+1. 精准抓现场：在 tcpip_thread_handle_msg 间接调用点前后，用【同一个】
+   msg 指针连续两次读 m2 对拍（无打印，存全局，坏时 X 带出）。
+2. 查 RX 帧长度链：驱动 buf_len → pbuf_alloc 尺寸 → memcpy 累进的
+   一致性（需 wrap 或补丁驱动，blob 内无源码则用网络侧抓包对照）。
+3. wm_heap 块头哨兵（heap 内部视角）：哪个 alloc 块被谁写穿，
+   owner file:line（G-44 机制现成）。
+4. 网络侧抓包：复现时路由器侧是否在发异常 ARP/DHCP（如超长帧）。
 
 ## 专项四：杂项遗留（低优先级）
 

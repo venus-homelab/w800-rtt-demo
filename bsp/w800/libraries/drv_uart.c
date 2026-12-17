@@ -58,12 +58,26 @@ static rt_err_t uart_control(struct rt_serial_device *serial, int cmd, void *arg
  * 解决“X 崩时栈被覆盖无法回溯”的盲区——直接看崩前最后一轮日志。 */
 #define BB_LINES 12
 #define BB_LEN   100
+/* v244：bb_buf 回到 [12][100]——v243 扩行版 G3 阶段更早 X，嫌疑撤除。
+ * 已知事实：bb_buf(+1200B) 后紧贴 bb_col→bb_line→rt_assert_hook→
+ * rt_object_*_hook→rt_thread_ready_priority_group→就绪表（历史悬案统一
+ * 解释），bb_put 已有下标钳制防放大；第一脚（往 bb 区写日志内容的
+ * 野手）仍未落网，见 TODO-wifi.md 专项三。 */
 char bb_buf[12][100];
 volatile unsigned int bb_line;
 volatile unsigned int bb_col;
 
 void bb_put(char c)
 {
+    /* v238（止血）：bb_line/bb_col 是无锁 volatile 下标，一旦被乱写手踩
+     * 成大值，bb_buf[bb_line][bb_col++] 就是任意地址写原语（每个打印
+     * 字符都执行！）。入侵即重置+计数，绝不让它放大。 */
+    if (bb_line >= BB_LINES || bb_col >= BB_LEN) {
+        extern volatile unsigned int g_bb_bad_idx;
+        g_bb_bad_idx++;
+        bb_line = 0;
+        bb_col = 0;
+    }
     if (c == '\n' || c == '\r') {
         if (bb_col) {
             bb_buf[bb_line][bb_col] = 0;
@@ -74,6 +88,7 @@ void bb_put(char c)
     }
     if (bb_col < BB_LEN - 1) bb_buf[bb_line][bb_col++] = c;
 }
+volatile unsigned int g_bb_bad_idx = 0;   /* 下标被踩次数（ng_stk_poll 转报） */
 
 static int uart_putc(struct rt_serial_device *serial, char c)
 {

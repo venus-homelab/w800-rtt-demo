@@ -29,7 +29,11 @@ void udelay(unsigned int us)
  * =SDK 侧（含 libc 转发）统一 wm_heap，RTT 堆只归内核对象（rt_malloc 族）。
  * 2026-12-12 改：malloc/calloc/realloc/free/memalign → wm_heap。 */
 #include <stddef.h>
-#include <string.h>   /* calloc 的 memset（原缺声明，gcc 6.3 报 implicit declaration） */
+#include <string.h>
+/* v247：装配期日志统一门控（dbg boot 切换 bit4）——默认静音 */
+extern volatile unsigned int g_dbg_mask;
+#define BOOTLOG(...)  do { if (g_dbg_mask & 0x10u) rt_kprintf(__VA_ARGS__); } while (0)
+   /* calloc 的 memset（原缺声明，gcc 6.3 报 implicit declaration） */
 
 extern void *wm_heap_caps_alloc_tracing(unsigned int size, unsigned int caps,
                                         const char *file, int line);
@@ -98,9 +102,9 @@ void irq_bridge_init(void)
      *      ——SDK 使能的和我们预使能的混在一起，面太大。
      * 保留打印便于确认 SDK 官方链到底开了哪些位（对照这次实测再决定是否
      * 需要精确补开某一个）。 */
-    rt_kprintf("[irq] bridge on (slots 32-63); VIC ISER[0] now=%08x (预使能已关)\n",
+    BOOTLOG("[irq] bridge on (slots 32-63); VIC ISER[0] now=%08x (预使能已关)\n",
                VIC_ISER[0]);
-    rt_kprintf("[irq] bridge on (slots 32-63, coret@57 kept)\n");
+    BOOTLOG("[irq] bridge on (slots 32-63, coret@57 kept)\n");
 }
 
 /* ---------- assert 强符号替身（覆盖 libxt804 weak 版） ----------
@@ -199,7 +203,7 @@ int wm_sys_get_mac_addr(int mac_type, unsigned char *mac_addr, unsigned char mac
             all_00 |= mac_addr[k];
         }
         if (r != 0 || all_ff == 0xFF || all_00 == 0) {
-            rt_kprintf("[mac] ft invalid(r=%d %02x:%02x:%02x:%02x:%02x:%02x) -> fallback\n",
+            BOOTLOG("[mac] ft invalid(r=%d %02x:%02x:%02x:%02x:%02x:%02x) -> fallback\n",
                        r, mac_addr[0], mac_addr[1], mac_addr[2],
                        mac_addr[3], mac_addr[4], mac_addr[5]);
             rt_memcpy(mac_addr, fb_mac, 6);

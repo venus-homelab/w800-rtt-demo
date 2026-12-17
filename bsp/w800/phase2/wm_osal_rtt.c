@@ -63,7 +63,9 @@ extern void rt_hw_us_delay(uint32_t us);
  * 三轮实锤"dbg sys 是护身符"：开着 mqtt 全链通，关着线程卡死在 connect。
  * 打印改变时序=post→sem_wait 窗口的时序竞态实证（根治需 sys_arch 并发审计，
  * 另立专项）。bit1 打印量为每条 lwIP 消息一行、限频保护齐备，串口可扛。 */
-volatile unsigned int g_dbg_mask = 0x2;   /* 默认 bit1 开：mqtt 线程保活观测 */
+/* v247：默认全静音（v247 实测：bit1 的 [pw]/[sys] fetch 高频打印与
+ * L426 复现强相关——打印量本身就是干扰源）。需要时 dbg sys / dbg boot 开。 */
+volatile unsigned int g_dbg_mask = 0;
 
 const unsigned int HZ = 1000;   /* libmacsw 引用（=configTICK_RATE_HZ） */
 
@@ -248,7 +250,7 @@ void wdt_irq_attach(void)
     extern int wm_hal_irq_enable(int irq);
     int r1 = wm_hal_irq_attach_sw_vector(31, wdt_irq_handler, (void *)0);
     int r2 = wm_hal_irq_enable(31);
-    rt_kprintf("[wdt] irq31 attach=%d enable=%d\n", r1, r2);
+    { extern volatile unsigned int g_dbg_mask; if (g_dbg_mask & 0x10u) rt_kprintf("[wdt] irq31 attach=%d enable=%d\n", r1, r2); }
 }
 /* G-29：鉴别实验——rst_enable 关闭（CTRL=1 只使能计数不使复位）：
  * reboot 循环消失=WDT 咬实锤；依旧=真凶另有其人 */
@@ -403,6 +405,8 @@ wm_os_status_t wm_os_internal_task_create(wm_os_task_t *task, const char *name,
                    name ? name : "?", stk_size, (unsigned)(prio & 0xFFu));
         rt_free(w); return WM_OS_FAIL;
     }
+    /* v243：v236~v241 的 arm 哨兵观测撤除——arm 发生在 startup 后，写栈底
+     * 会踩活动栈帧（自伤实锤），观测层已整体下线。 */
     w->freefun = RT_NULL; w->freearg = RT_NULL;
     w->thread->user_data = (rt_ubase_t)w;    /* G-10：记录 name→param（创建时第一手证据） */
     /* G-53 r10：忙轮询饿鬼探测——缓存嫌疑线程指针（tick 中断采样用，
@@ -602,13 +606,13 @@ wm_os_status_t wm_os_internal_sem_create(wm_os_sem_t **sem, uint32_t cnt)
  * （返回幂等 SUCCESS），不再踩释放内存。所有 IPC 删除路径统一走它。 */
 static void smk_ipc_poison_and_delete(void *obj)
 {
+    /* v245：【撤下毒】——v96 的"删后写 type=墓碑"存在真实竞态：
+     * rt_sem_delete 唤醒 pend 线程时若高优被唤醒者抢占，本线程恢复后
+     * 写 type 时块可能已被复用 → 下毒变踩踏（连接期 sem 高频生灭+
+     * wpa(rt5) 高优被唤醒，窗口反复命中——「乱写的手」主体嫌疑）。
+     * 迟到访问防护已由各方门控承担（SMK_MBOX_Q_OK/sem 类型检查）。 */
     if (obj == RT_NULL) return;
-    /* v96：先删后毒——RTT 的 rt_sem_delete 带 type==Semaphore 断言，先下毒
-     * 会把类型改成 Unknown 让自己踩断言（v95 实锤：墓地收割踩 L515）。
-     * 删除成功后再下毒（防迟到访问踩已释放内存；rt_sem_delete 已把对象从
-     * 链表摘除并 free，此时写类型字节是安全的“墓碑”）。 */
     rt_sem_delete((rt_sem_t)obj);   /* sem/mutex/event 的 delete 同走 ipc 链表 */
-    ((struct rt_object *)obj)->type = RT_Object_Class_Unknown;
 }
 
 static struct { rt_sem_t sem; rt_tick_t t_del; } smk_sem_gy[SMK_SEM_GY_N];
@@ -619,6 +623,7 @@ static void smk_sem_gy_reap(void)
     /* v91：mbox 墓地一并收割（idle 钩子单实例，合流） */
     extern void smk_mbox_gy_reap(void);
     smk_mbox_gy_reap();
+
 
     /* v64：task_del_ex freefun 墓地收割（晚于 dying thread 实际消亡） */
     if (smk_delex_n > 0) {

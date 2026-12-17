@@ -15,6 +15,9 @@
  *   B. update/final 断言失败时打印完整现场（device/drv/state/ctx/alg/原始字）
  * 其余与官方逐行一致。 */
 #include <string.h>
+/* v247：装配期日志统一门控（dbg boot 切换 bit4）——默认静音 */
+extern volatile unsigned int g_dbg_mask;
+#define BOOTLOG(...)  do { if (g_dbg_mask & 0x10u) rt_kprintf(__VA_ARGS__); } while (0)
 #include "wmsdk_config.h"
 #include "wm_types.h"
 #include "wm_error.h"
@@ -180,7 +183,7 @@ wm_os_status_t wm_drv_creat_gpsec_mutex(void)
 {
     if (mutex_for_gpsec == NULL) {
         wm_os_status_t r = wm_os_internal_mutex_create(&mutex_for_gpsec);
-        rt_kprintf("[hfix] gpsec mutex create -> %p (ret=%d)\n",
+        BOOTLOG("[hfix] gpsec mutex create -> %p (ret=%d)\n",
                    (void *)mutex_for_gpsec, (int)r);
         return r;
     }
@@ -237,7 +240,7 @@ static int wm_w800_drv_hash_init(wm_device_t *device)
         /* 2026-12-13 resume-wifi 取证：dev/hw/rcc_name 实指打印。
          * 正确值：hw=0x08087134(dt_hw_hash, map 实锤)、rcc_name→"rcc"字符串。
          * 症状：rcc_device_name 读出空串（"not found device  in the dt table"）。 */
-        rt_kprintf("[hfix] hash_init: dev=%p hw=%p (want 0x08087134)\n"
+        BOOTLOG("[hfix] hash_init: dev=%p hw=%p (want 0x08087134)\n"
                    "        rcc_name=%p '%s' reg_base=%p(0x40000600)\n"
                    "        name=%p '%s' ops=%p state=%d\n",
                    (void *)dev, (void *)dev->hw,
@@ -553,7 +556,7 @@ wm_device_t *wm_drv_hash_init(const char *dev_name)
         return NULL;
     }
     ret = ((wm_drv_hash_ops_t *)dev->ops)->init(dev);
-    rt_kprintf("[hfix] hash_init: ops->init ret=%d caller=%p\n", ret,
+    BOOTLOG("[hfix] hash_init: ops->init ret=%d caller=%p\n", ret,
                __builtin_return_address(0));
     return (ret == WM_ERR_ALREADY_INITED || ret == WM_ERR_SUCCESS ? dev : NULL);
 }
@@ -641,7 +644,7 @@ int wm_drv_sha1_start(wm_device_t *dev, wm_drv_hash_cfg_t *ctx)
     h->lengthHi = h->lengthLo = h->curlen = 0;
     if (g_eh_trace && eh_trace_cnt < 64) {
         eh_trace_cnt++;
-        rt_kprintf("[sha1] #%d start caller=%p thread=%s ctx=%p\r\n",
+        BOOTLOG("[sha1] #%d start caller=%p thread=%s ctx=%p\r\n",
                    eh_trace_cnt, __builtin_return_address(0),
                    eh_thread_name(), (void *)ctx);
     }
