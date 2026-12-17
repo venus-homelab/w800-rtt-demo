@@ -6,19 +6,7 @@
 
 ---
 
-## 专项一：连 AP 跟踪（用户确认后续跟踪）
-
-**现状**：家庭路由器（SSID 已脱敏 `router_xxx`）被 12-17/18 的测试搞进异常态
-（20+ 次反复连断）。症状：4-way reason 203、DHCP 偶发失败、lwIP 断言族
-（L253/L365/L426/L190，全在 tcpip_thread）随机引爆。手机热点下同样代码
-一次通过 → **路由器侧实锤**。
-
-**下一步**：
-1. 路由器断电重启。
-2. 限频重测（一次连接、失败不重试）：连 AP → DHCP → 静置 → MQTT。
-3. 若断言族仍随机出现（热点干净 + 路由器重启后），才怀疑固件侧踩踏者。
-
-## 专项二：OTA×WiFi 竞态（与 OTA 专项一起调试）
+## 专项一：OTA×WiFi 竞态（与 OTA 专项一起调试）
 
 **现状**：干净 RESET 后 OTA 全链稳定可用（v0.5.0）；但设备跑过 WiFi 后
 OTA 必假 ACK + 设备死（upd→erase→READY→ACK 弹幕→无 got）。
@@ -31,7 +19,7 @@ OTA 必假 ACK + 设备死（upd→erase→READY→ACK 弹幕→无 got）。
 **纪律（修复前一直有效）**：OTA 前必须干净复位（长按 RESET 3s 后
 flash-full；或 RESET 后不碰 WiFi 直接跑 tools/ota-full-test.py）。
 
-## 专项三：lwIP 断言族根源踩踏者
+## 专项二：lwIP 断言族根源踩踏者
 
 **现状**：L253(tcpip_handle_msg)/L365(memp_free 对齐)/L426(etharp_arp表)/
 L190(sys_timeout 链)/L753(pbuf_free ref==0) 全部在 tcpip_thread，
@@ -77,7 +65,7 @@ L190(sys_timeout 链)/L753(pbuf_free ref==0) 全部在 tcpip_thread，
 4. 若要做块哨兵：先彻底隔离 libwm_heap.a（patch 全套符号 + 排除重复
    成员），否则布局混编必炸（v250 教训）。
 
-## 专项四：杂项遗留（低优先级）
+## 专项三：杂项遗留（低优先级）
 
 1. **ft 区 tx_gain 全 0xFF**：app 镜像覆盖 ft 分区（0x70000），近距离无感；
    远距离/功率敏感场景第一站查这里（可 wrap `wm_ft_get_tx_gain` 填默认值）。
