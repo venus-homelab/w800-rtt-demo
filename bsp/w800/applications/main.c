@@ -12,6 +12,7 @@
  *   upd:<size>      串口自升级：xmodem-1k 收 ota 镜像写 app_ota 区并自搬重启
  *   dbg [status|log|sys|echo|sha1|pmk|smk]   pmk=切PMK注入; smk=切[smk]日志(默认关)
  *   led [on|off|blink]                      LED模式(0灭1亮2闪)，与mqtt远程共用
+ *   mqtt <ip> [port]|stop                   常驻MQTT：w800/cmd控灯+w800/state遥测
  *   wifi scan       只装配不连，跑扫描探针
  *   wifi info       网络信息探针（IP/MAC/中断分层诊断）
  *   wifi mqtt       直连 broker 发 discovery + 温度
@@ -470,6 +471,157 @@ void mqttc_start(void)
     else { g_mqttc_busy = 0; bt_str("[mqttc] thread create FAIL\r\n"); }
 }
 
+extern long send(int, const void *, unsigned long, int);   /* v193：文件级声明（pub 辅助函数要用） */
+/* ================= v193：mqtt 常驻控制+遥测线程 =================
+ * 与 v171/v172 的一次性探针 mqttc 并存、互不改动：
+ *   mqttc <ip> <port>  一次性探针（发完即断，验证链路用）
+ *   mqtt   <ip> <port>  常驻：SUBSCRIBE w800/cmd 收 on/off/blink 控灯，
+ *                       w800/state QoS0+RETAIN 每 5s 遥测，PINGREQ 20s 保活。
+ * 收包解析只认固定小包（SUBACK/PINGRESP/短消息 PUBLISH），rx 缓冲 96B。
+ * 关停走 g_mqtt_run=0：线程内发 DISCONNECT 自退，不依赖外部杀线程。 */
+static volatile unsigned char g_mqtt_run = 0;
+
+static void mqtt_pub_topic(int fd, const char *topic, const char *payload, int retained)
+{
+    unsigned char buf[80];
+    unsigned int tlen = 0, plen = 0, rem, i = 0, k;
+    while (topic[tlen]) tlen++;
+    while (payload[plen]) plen++;
+    rem = 2u + tlen + plen;
+    if (rem + 2 > sizeof(buf)) return;                 /* 小报文铁律 */
+    buf[i++] = retained ? 0x31u : 0x30u;               /* QoS0|(RETAIN) */
+    buf[i++] = (unsigned char)rem;
+    buf[i++] = (unsigned char)(tlen >> 8); buf[i++] = (unsigned char)(tlen & 0xFF);
+    for (k = 0; k < tlen; k++) buf[i++] = (unsigned char)topic[k];
+    for (k = 0; k < plen; k++) buf[i++] = (unsigned char)payload[k];
+    send(fd, buf, i, 0);
+}
+
+static int mqtt_topic_is(const char *pkt, long len, const char *topic)
+{
+    /* 报文 layout: 0x3x remlen [topiclen_hi topiclen_lo] topic... payload...
+     * 返回 1=pkt 的 topic 匹配给定字符串（remlen 限 2 字节，小报文铁律） */
+    unsigned int tlen;
+    if (len < 5) return 0;
+    if ((pkt[0] & 0xF0) != 0x30) return 0;
+    tlen = ((unsigned char)pkt[2] << 8) | (unsigned char)pkt[3];
+    if (3 + 2 + tlen > (unsigned int)len) return 0;
+    for (unsigned int i = 0; i < tlen; i++) if ((unsigned char)pkt[4 + i] != (unsigned char)topic[i]) return 0;
+    return 1;
+}
+
+static void mqtt_ctrl_apply(const char *pkt, long len)
+{
+    /* 收到 w800/cmd 的 PUBLISH：payload = on/off/blink → 与本地 shell
+     * 同一个 led_set_mode 汇点。topic 长度 8（含前 4 字节头+2 长度）。 */
+    const char *pl;
+    unsigned int tlen = ((unsigned char)pkt[2] << 8) | (unsigned char)pkt[3];
+    if (len < 4 + tlen) return;
+    pl = pkt + 4 + tlen;
+    if ((unsigned int)(len - 4 - tlen) >= 2 && pl[0] == 'o' && pl[1] == 'n')  led_set_mode(1);
+    else if ((unsigned int)(len - 4 - tlen) >= 3 && pl[0] == 'o' && pl[1] == 'f') led_set_mode(0);
+    else if ((unsigned int)(len - 4 - tlen) >= 5 && pl[0] == 'b') led_set_mode(2);
+}
+
+static void mqtt_thread_entry(void *arg)
+{
+    extern int socket(int, int, int);
+    extern int connect(int, const void *, unsigned int);
+    extern long send(int, const void *, unsigned long, int);
+    extern long recv(int, void *, unsigned long, int);
+    extern int close(int);
+    unsigned char seg[4]; int si = 0; unsigned cur = 0;
+    unsigned int ipaddr;
+    unsigned char sa[16];
+    unsigned char conn[20] = {0x10, 0x10, 0, 4, 'M','Q','T','T', 4, 2, 0, 0x3C,
+                              0, 4, 'w','8','0','0'};
+    /* SUBSCRIBE w800/cmd QoS0：2(固定)+13 */
+    unsigned char sub[15] = {0x82, 0x0D, 0, 1, 0, 8,
+                             'w','8','0','0','/','c','m','d', 0x00};
+    unsigned char ping[2] = {0xC0, 0x00};
+    unsigned char rx[96];
+    char tbuf[48];
+    int fd, spin, r;
+    long got;
+    unsigned int tick_last_pub = 0, tick_last_ping = 0, now;
+
+    for (const char *q = g_mqttc_ip; ; q++) {
+        if (*q >= '0' && *q <= '9') cur = cur*10 + (*q - '0');
+        if (*q == '.' || *q == 0) { seg[si++] = (unsigned char)cur; cur = 0; if (si == 4 || *q == 0) break; }
+    }
+    ipaddr = ((unsigned)seg[0]) | ((unsigned)seg[1] << 8) | ((unsigned)seg[2] << 16) | ((unsigned)seg[3] << 24);
+
+    fd = socket(2, 1, 0);
+    if (fd < 0) { bt_str("[mqtt] socket FAIL\r\n"); g_mqtt_run = 0; return; }
+    rt_memset(sa, 0, sizeof(sa));
+    sa[1] = 2;
+    sa[2] = (unsigned char)(g_mqttc_port >> 8); sa[3] = (unsigned char)(g_mqttc_port & 0xFF);
+    sa[4] = (unsigned char)(ipaddr & 0xFF); sa[5] = (unsigned char)((ipaddr >> 8) & 0xFF);
+    sa[6] = (unsigned char)((ipaddr >> 16) & 0xFF); sa[7] = (unsigned char)((ipaddr >> 24) & 0xFF);
+    r = connect(fd, sa, 16);
+    if (r != 0) { bt_str("[mqtt] connect FAIL r="); bt_num((unsigned)(-r)); bt_str("\r\n");
+                  close(fd); g_mqtt_run = 0; return; }
+    send(fd, conn, 18, 0);
+    for (spin = 0; spin < 200; spin++) {               /* 2s 等 CONNACK */
+        got = recv(fd, rx, sizeof(rx), 1);
+        if (got >= 0) break;
+        rt_thread_mdelay(10);
+    }
+    if (got < 4 || rx[0] != 0x20 || rx[3] != 0) {
+        bt_str("[mqtt] CONNACK FAIL\r\n"); close(fd); g_mqtt_run = 0; return;
+    }
+    send(fd, sub, sizeof(sub), 0);
+    bt_str("[mqtt] online (sub w800/cmd, telemetry w800/state)\r\n");
+    while (g_mqtt_run) {
+        got = recv(fd, rx, sizeof(rx), 1);
+        if (got > 0) {
+            if (mqtt_topic_is((const char *)rx, got, "w800/cmd")) {
+                mqtt_ctrl_apply((const char *)rx, got);
+                bt_str("[mqtt] cmd applied, mode="); bt_num(g_led_mode); bt_str("\r\n");
+            }
+        } else {
+            rt_thread_mdelay(20);
+        }
+        now = rt_tick_get();
+        if (now - tick_last_pub >= 5000u) {
+            tick_last_pub = now;
+            tbuf[0] = 0;
+            /* 手写小 telemetry：led=<mode> up=<tick> ——不用格式化器 */
+            {
+                unsigned int v;
+                char *o = tbuf;
+                o[0]='l';o[1]='e';o[2]='d';o[3]='=';o+=4;
+                v = g_led_mode; o[0]=(char)('0'+v); o += 1;
+                o[0]=' ';o[1]='u';o[2]='p';o[3]='=';o+=4;
+                v = now; { char tmp[10]; int n=0;
+                    while (v) { tmp[n++]=(char)('0'+v%10); v/=10; }
+                    while (n) *o++ = tmp[--n]; }
+                *o = 0;
+            }
+            mqtt_pub_topic(fd, "w800/state", tbuf, 1 /*RETAIN*/);
+        }
+        if (now - tick_last_ping >= 20000u) {
+            tick_last_ping = now;
+            send(fd, ping, sizeof(ping), 0);
+        }
+    }
+    { unsigned char disc[2] = {0xE0, 0x00}; send(fd, disc, 2, 0); }
+    close(fd);
+    g_mqtt_run = 0;
+    bt_str("[mqtt] offline\r\n");
+}
+
+static void mqtt_ctrl_start(const char *ip, int port)
+{
+    if (g_mqtt_run) { bt_str("[mqtt] already running\r\n"); return; }
+    { unsigned int k = 0; while (ip[k] && k < 23) { g_mqttc_ip[k] = ip[k]; k++; } g_mqttc_ip[k] = 0; }
+    g_mqttc_port = port;
+    g_mqtt_run = 1;
+    rt_thread_t tid = rt_thread_create("mqttctl", mqtt_thread_entry, RT_NULL, 4096, 13, 10);
+    if (tid) { rt_thread_startup(tid); }
+    else { g_mqtt_run = 0; bt_str("[mqtt] thread create FAIL\r\n"); }
+}
+
 
 static void ota_cmd_exec(const char *line)
 {
@@ -609,6 +761,24 @@ static void ota_cmd_exec(const char *line)
                 bt_str("\r\n");
             }
             bt_str("[pmk] want 4f935cb84d963c742158a925786797056e74954fd7f2d0ac57e43005cb9083f6\r\n");
+        }
+    } else if (line_is(line, "mqtt")) {
+        /* v193：mqtt <ip> <port> 起常驻控制线程 / mqtt stop 停 / mqtt 看状态 */
+        const char *a = line + 4; while (*a == ' ') a++;
+        if (strncmp(a, "stop", 4) == 0) {
+            if (g_mqtt_run) { g_mqtt_run = 0; bt_str("[mqtt] stopping...\r\n"); }
+            else bt_str("[mqtt] not running\r\n");
+        } else if (*a == 0) {
+            bt_str("[mqtt] run="); bt_num(g_mqtt_run);
+            bt_str(" broker="); bt_str(g_mqttc_ip); bt_str(":"); bt_num((unsigned)g_mqttc_port);
+            bt_str(" led mode="); bt_num(g_led_mode); bt_str("\r\n");
+        } else {
+            char ipbuf[24]; int k = 0, port = 1883;
+            while (*a && *a != ' ' && k < 23) ipbuf[k++] = *a++;
+            ipbuf[k] = 0;
+            while (*a == ' ') a++;
+            if (*a >= '0' && *a <= '9') { port = 0; while (*a >= '0' && *a <= '9') port = port*10 + (*a++ - '0'); }
+            mqtt_ctrl_start(ipbuf, port);
         }
     } else if (line_is(line, "mqttc")) {
         /* v171：最小 MQTT 客户端（非阻塞 + 独立线程 + 总超时）。
