@@ -1,5 +1,10 @@
 # w800-rtt-demo
 
+> **项目状态（2026-12-19）**：功能主线（WiFi 连接/MQTT/HA 集成/OTA/固件烧录
+> 全链路）已完成并稳定可用；W800 SDK blob 内部堆腐化问题（详见 `TODO-wifi.md`
+> 专项一结案归档）已做影响隔离（系统丢包不死机 + WDT 30s 自复位，可日常使用），根治需 SDK
+> 源码级配合。19 轮排查全过程与每轮判据见 git log。
+
 WinnerMicro W800（HH-SLNPT10x）上的 RT-Thread demo 工程。从 neptune-temp-node 的
 rtt-master BSP 拆分迁移而来：BSP 只留通用板级代码，官方内核/组件不动。
 
