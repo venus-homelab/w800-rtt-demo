@@ -379,30 +379,17 @@ void ota_cmd_exec(const char *line)
         extern void smoke_entry(const char *ssid, const char *pwd);
         extern void scan_probe(void);
         if (strncmp(line, "wifi stop", 9) == 0) {
-            /* v273：stop 回归 wm_nm_stop_wifi_station（真断开）。
-             * v271 方案破产实测：wm_wifi_disconnect() 在 ota 线程调用
-             * 无效（blob 内部检查，返回 0 但 state 纹丝不动，25 次采样
-             * 恒 4；nm 线程调才有效——macsw blob 上下文敏感）。
-             * 代价：nm 层 stop 会 free(sta_config)+state=EXIT（wm_nm_wifi.c:112
-             * 实锤，官方 stop=用完即弃）。但 EXIT 态下 START_CONNECT
-             * 会自己重建（wm_nm_wifi.c:64 重新 calloc+wm_wifi_init 幂等
-             * 门闲+wifi 层从未 deinit）——t5 实证能走到 connect；v272
-             * 已撤掉 conn 观测窗的 stop 补刀（当时 EXIT 二次制造者），
-             * 自重建路径不再被干扰。代价可接受。 */
-            extern int wm_nm_stop_wifi_station(void);
-            extern int wm_nm_get_wifi_station_state(void);
-            int st = wm_nm_get_wifi_station_state();
-            int rs = wm_nm_stop_wifi_station();
-            /* v274：再加 wm_wifi_deinit——实测 EXIT 态重建路径的 connect
-             * 卡死 CONNECTING 2min 不自愈（断开-deinit 链残留的 macsw/rf
-             * 状态，调用层绕不过）。stop 时主动拆 wifi 层（官方 API：
-             * wpa_deinit+wifi_is_inited=0），下次连接 START_CONNECT 里
-             * wm_wifi_init 检测门闲重开=完整重建，对齐开机已验证路径。 */
-            extern int wm_wifi_deinit(void);
-            int rd = wm_wifi_deinit();
-            bt_str("[wifi] stop st="); bt_num((unsigned)st);
-            bt_str(" ret="); bt_num((unsigned)(rs < 0 ? -rs : rs));
-            bt_str(" deinit="); bt_num((unsigned)(rd < 0 ? -rd : rd)); bt_str("\r\n");
+            /* v276：stop 禁用——今日（2026-12-18）五版实验终局：
+             * ①wm_nm_stop（DISCONNECT 消息→free 配置+EXIT）真断开后
+             *   重建 connect 卡死 CONNECTING 不自愈（macsw/rf 断开链残留）；
+             * ②断开事件的 deinit 链（delif/dhcpc stop/LOST_IP post）实测
+             *   直接死机（专项二 L426/L753 家族现场）；
+             * ③wm_wifi_deinit 拆 wifi 层 → wpa 退出链卡死（task-delete
+             *   毒链）→ nm queue=NULL 断言风暴+复位循环；
+             * ④wm_wifi_disconnect（ota 线程调 blob）无效（state 恒 4）。
+             * 结论：本移植+ft 区射频参数缺失下【任何断开都不安全】，
+             * 保持连接或整机重启是唯一姿势。ft 参数找回后重测。 */
+            bt_str("\r\n[wifi] stop DISABLED: 断开链会死设备(专项二),需要断开请整机重启\r\n");
             return;
         }
         /* 备份入库时已按仓库规则脱敏：原为家里测试 AP 的 SSID/密码默认值。
