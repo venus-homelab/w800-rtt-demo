@@ -434,11 +434,11 @@ static void autostart_entry(void *arg)
 }
 static int autostart_init(void)
 {
-    /* v257：栈 4096→16384——autost 直接调 smoke_entry 装配链（wm_wifi_init/
-     * wpa sem 深调用），G-41 实锤 6KB 都不够、ota 线程用 8KB 才稳；
-     * 4KB 栈溢出踩相邻堆 → 复位（v256 OTA 后实测：[auto] connecting 打到
-     * 一半就重启，"lo" 是重启后 boot 日志 "loleakage cal" 开头）。 */
-    rt_thread_t t = rt_thread_create("autost", autostart_entry, RT_NULL, 16384, 18, 10);
+    /* v261：栈 16384→4096——v257 的 16K 是为「autost 自己跑 smoke 装配」
+     * 加的；v259 改标志位方案后 autost 只置标志+轮询+mqtt 启动（浅调用），
+     * 16K 反而挤爆主堆（tcpip24K+wpa24K+autost16K+4×8K+misc>103KB）→
+     * wpa 线程创建失败 → wifi 永远连不上（v260 干净堆实测）。 */
+    rt_thread_t t = rt_thread_create("autost", autostart_entry, RT_NULL, 4096, 18, 10);
     if (t) rt_thread_startup(t);
     else bt_str("[auto] thread create FAIL\r\n");
     return 0;
