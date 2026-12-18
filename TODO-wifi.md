@@ -54,6 +54,14 @@ boot 后 116s 内 autostart→mqtt_ctrl_start→mqttctl→遥测(w800/state led=
 up=116)全通，延迟死把 tcpip 拖半死后 mqttctl 卡死（假活 run=1）。th 命令
 known 列表旧名 mqttp/mqttc 已修为 mqttctl/conn（(none) 纯误导）。
 
+**2026-12-18 终局观察·WDT 自愈失效**：延迟死后设备 60s+ 完全死寂（串口
+0 字节、无 boot banner、无复位循环、MQTT 恒 RETAIN 旧消息）——expiry#2
+硬件复位没发生，判据链（hb_seq 冻结→不喂→复位）理论上成立但硬件层已崩
+（X 风暴 sp=0xfff 后时钟/总线/WDT 计数器同停），**人工复位是唯一救活手段**。
+恢复流程：复位 → autostart 自动连接 → MQTT 自动起 → HA 可控（直到下次
+延迟死）。**HA 无反应排查入口：先 mosquitto_sub w800/state 看遥测是否
+刷新（up 值变化），不刷=设备延迟死中，复位即恢复**。
+
 **v249~v251 补充（同夜）**：
 - [mb!] drop 实锤：tcpip mbox 里出现 type=0x7f8/2040（合法 0..6）+
   m1=0x735b03d（非堆非代码的数据碎片）= 消息块被写花实锤。
