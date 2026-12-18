@@ -122,7 +122,7 @@ unsigned int g_mqtt_ip_hex = 0;          /* v214：connect 时的网络序 IP（
  * 分配的线程在 socket() 内静默消失（无 FAIL 打印/无断言=PC 跑飞），
  * 先排除 rt_thread_create 堆栈分配因素。 */
 static struct rt_thread mqttctl_thread;
-static char mqttctl_stack[8192] __attribute__((aligned(8)));
+static char mqttctl_stack[16384] __attribute__((aligned(8)));  /* v305：8K→16K——v302 现场实锤 mqttctl stack overflow(m8命令+遥测JSON深路径),195时代4K加到8K没根治,溢出踩堆=全部L426/L365/L315总根源 */
 
 static void mqtt_pub_topic(int fd, const char *topic, const char *payload, int retained)
 {

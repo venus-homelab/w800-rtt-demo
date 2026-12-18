@@ -178,15 +178,19 @@ static void smk_assert_hook(const char *ex_string, const char *func, rt_size_t l
         {
             unsigned int lo = (unsigned int)(rt_uintptr_t)self->stack_addr;
             unsigned int hi = lo + (unsigned int)self->stack_size;
-            unsigned int sp = (unsigned int)(rt_uintptr_t)self->sp;
+            unsigned int sp;
             int k;
             extern void bt_hex(unsigned int v);
             extern void bt_putc(char c);
             g_assert_forensics_armed = 0;
+            /* v305：真实 SP 内联汇编读（同 sdk_shim v296 教训——thread->sp
+             * 是上次切出的陈旧值，运行中读它=从未写过的早期栈区） */
+            __asm__ volatile("mov %0, sp" : "=r"(sp));
             bt_str("[af!] thread=");
             bt_str(self->parent.name[0] ? (const char *)self->parent.name : "<?>");
             bt_str(" stat="); bt_num((unsigned)(self->sched_thread_ctx.stat & 0x3Fu));
             bt_str(" sp="); bt_hex(sp);
+            bt_str(" tsp="); bt_hex((unsigned int)(rt_uintptr_t)self->sp);
             bt_str(" base="); bt_hex(lo);
             bt_str(" sz="); bt_num((unsigned)self->stack_size);
             bt_str(" entry="); bt_hex((unsigned int)(rt_uintptr_t)self->entry);
