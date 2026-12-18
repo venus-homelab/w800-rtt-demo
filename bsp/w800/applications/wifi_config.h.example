@@ -18,7 +18,7 @@
 /* got ip 后自动启动 MQTT 常驻线程（订阅 w800/cmd 控灯 + 遥测上报）。
  * broker 不可达时线程会自行报错退出，不影响 WiFi/OTA。 */
 #define WIFI_CFG_MQTT_EN   0
-#define WIFI_CFG_MQTT_IP   "192.168.31.10"
+#define WIFI_CFG_MQTT_IP   "192.168.x.x"
 #define WIFI_CFG_MQTT_PORT 1883
 
 #endif /* WIFI_CONFIG_H_EXAMPLE */
