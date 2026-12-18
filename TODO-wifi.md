@@ -6,21 +6,23 @@
 
 ---
 
-## 专项〇：启动自动连接 + MQTT 自启（v253~v257，未完待续 2026-12-18 深夜）
+## 专项〇：启动自动连接 + MQTT 自启（⏸ 暂停 2026-12-18，等 ft 射频参数）
 
-**已落地**：wifi_config.h 机制（__has_include 探测+gitignore+example）；
-autostart 线程（8s 延迟→smoke_entry 连接→轮询 GOT_IP→MQTT_EN 则自启）；
-smoke_entry 装配互斥闸（v256：autostart 与手动 wifi 并发进装配流竞态→崩）；
-autost 栈 4K→16K（v257：装配链深调用溢出 4K 栈→复位）。
+**已落地（代码都在 main 分支）**：wifi_config.h 机制（__has_include 探测+
+gitignore+example+AUTOSTART 开关）；autostart 线程（标志位方案 v259：autost
+只置 g_wifi_autoreq，ota 线程代跑 smoke）；smoke 装配互斥闸（v256+15s 超时
+兜底 v260）；mqtt_app.c/ota_app.c 拆分完成（main.c 1590→1013 行）。
 
-**未解（明天第一件事）**：v257 OTA 后设备静默（0 字节，连 banner 都无），
-autost 链路未验证成功。设备或处于复位循环/UART 死状态。
-**恢复路径**：长按 RESET 3s → python3 tools/flash-full.py（弹幕逮复位刷
-v257 固件）；若仍异常 → git checkout v252 重打包刷回（已验证稳定）。
-**排查方向**：① autost(rt18) 与 ota(rt17) 的命令通道竞争；② smoke 装配
-在 autost 语境下的其他隐含假设（kicker/心跳归属）；③ mqtt_app 拆分后
-INIT_APP_EXPORT 执行序。**备选**：autostart 退回「只置标志、由 ota 线程
-代跑连接」（连接沿用已验证的 ota 语境）。
+**v268 现场未解**：删光连接触发代码（v268 删 ota_entry 代跑块+autostart
+首行 return）后刷机，boot 仍出现 `[auto] ota-thread`+连接成功——两种可能：
+① flash-full「complete」假成功（v260/v267 两次复现），设备实际还跑旧固件；
+② 烧录通道写入了但版本确认（ver）被复位循环吞掉。**明天第一步：短按
+RESET 后立即连发 ver 确认设备真实固件版本，再定刷录通道**。
+OTA 通道（ota-full-test.py）验证可靠（v264/v265 成功），flash-full 需复核。
+
+**排查方向**：① g_wifi_autoreq 被 0x10336f83 写穿者置位（专项二同源）；
+② ft 区射频参数找回（用户判断：连 AP 稳定性大概率卡在这，找回后
+autostart 门控 WIFI_CFG_AUTOSTART=1 即恢复）；③ 恢复时 git revert v268。
 
 ## 专项一：OTA×WiFi 竞态（✅ v252 已修复，2026-12-18）
 
@@ -67,6 +69,11 @@ L190(sys_timeout 链)/L753(pbuf_free ref==0) 全部在 tcpip_thread，
   在 fetch 端拦截（g_retire_drop，针对 L753/L426 的 stop 场景）；
   bb_put 下标钳制；mbox 墓地类型校验；IRQ 栈 8192。
 - ⚠️未解：首连后路由器 ARP 流量下的 L426 仍可复现（概率性）。
+
+**连 AP 稳定性前提（用户判断 2026-12-18）：ft 区射频参数找回。
+app 镜像覆盖 ft 分区（专项三·ft tx_gain 全 0xFF 同源），射频参数缺失
+导致连接链路不稳（连上 14s 后掉线/X 风暴）。找回前所有连接稳定性
+调优都是徒劳——专项二暂缓，优先级让位给 ft 参数。**
 
 **v249~v251 补充（同夜）**：
 - [mb!] drop 实锤：tcpip mbox 里出现 type=0x7f8/2040（合法 0..6）+
