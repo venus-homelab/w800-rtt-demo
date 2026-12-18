@@ -57,6 +57,23 @@ queue=NULL）。**保持连接或整机重启是唯一姿势。**
 **烧录纪律（血泪）：本地改 wifi_config.h AUTOSTART=1 → scons → pack-fls.sh
 → OTA。scons 只产 bin，不 pack 就是刷旧 img，v279~v282 四轮假失败皆因此。**
 
+### 2026-12-18 夜·autostart 架构坏味（用户指出，待重构）
+WiFi autostart 现在塞在 ota_entry 主循环里**同步调 smoke_entry（阻塞 2-3s）**：
+① OTA xmodem 传输期撞上 = ota 线程被占 → RX FIFO 溢出丢字节（正是
+   专项二 v252 修过的竞态，从同线程内部又被撕开）；
+② 职责耦合：传输器/解释器 vs 连接装配互相绑架；
+③ 实锤关联：RESET→boot→autost 8s 后置请求→ota 线程 smoke 阻塞→连上
+   →L426 发作，与 OTA 传输窗口（~22s）正好重叠 = OTA 两次卡 ~100KB。
+正解：autost 只置请求标志，**连接执行下沉到 conn 专属线程**
+（v270 conn_thread_spawn 现成通道），ota 线程回归纯命令/OTA。
+
+### 2026-12-18 夜·v282 固件 OTA 切换失败（待查）
+v282 crit_hold_scan 之后的 bin（464796B）**OTA/ flash-full 都切不过去**：
+OTA 传完+自搬+复位后仍跑旧 app（ver=v287）；flash-full 同样假成功。
+v281 的 bin（464368B）OTA 是成功的。嫌疑：①v282 boot 即挂→BootROM
+回退；②img 体积/头新阈值。下次实验：减法（crit_hold_scan 摘掉调用单独
+编）验证是否运行时副作用；**注意全程用 OTA 通道+RESET 后等 60s 再传**。
+
 ### 2026-12-18 夜·v281 复现实锤（推进一级）
 
 autostart 复现路径实锤（MQTT broker=本机 1883 在跑）：
