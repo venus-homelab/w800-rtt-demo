@@ -177,6 +177,9 @@ static rt_thread_t g_ota_tcb = RT_NULL;
 static unsigned char g_wdt_reported = 0;
 
 void th_dump_all(void);   /* 定义在本文件（ota_app.c 也用） */
+static void taunt_scan(void);
+static void crit_hold_scan(void);
+static void th_dump_one(const char *name, rt_thread_t t);
 
 static void wdt_watch_entry(void *arg)
 {
@@ -188,6 +191,7 @@ static void wdt_watch_entry(void *arg)
     while (1) {
         rt_thread_mdelay(1000);
         taunt_scan();        /* v279："谁先坏"检测——先于 WDT 判定 */
+        crit_hold_scan();    /* v282：临界区持有者取证——先于 WDT 判定 */
         if (g_wdt_reported) continue;
         /* v175：判据换成 ISR 置的 pending（距上次喂狗 >20s）——独立于
          * ota 线程活性（v174 教训：ota 和看守同源受害时判据失效）。 */
@@ -266,6 +270,55 @@ int line_is(const char *line, const char *cmd)   /* ota_app.c 命令解析用 */
 static volatile unsigned int g_taunt_hits = 0;   /* 命中数（0=未坏过） */
 static unsigned int g_taunt_armed = 1;            /* 1=巡检中 */
 
+/* ================= v282：临界区持有者取证（"谁赖着不走"检测） =================
+ * 背景（v281 复现实锤）：tcpip 阻塞在临界区（ctx[0]=0x0800f516 = enable 的
+ * jmp r15），TCB 外壳全合法（taunt 盲区）。坏的是临界区内的堆/链表结构。
+ * wm_os_internal_set_critical（wm_osal_rtt.c）维护 g_crit_enter_tick =
+ * 进入 tick（0=不在临界区）；release 清 0。本检测：该值非零且停留
+ * >CRIT_HOLD_TICKS(1s) ⇒ 有线程进了 critical 没出来（临界区内死循环/
+ * 等一个永不来的条件），即时打持锁人名+sp+ctx+nest，一次封嘴。
+ * 注：此路径抓"没关中断的逻辑环"；关中断死等（tick 都停）靠 WDT IRQ。 */
+#define CRIT_HOLD_TICKS 100u                        /* 100 tick @100Hz = 1s */
+static unsigned int g_crit_armed = 1;
+
+static void crit_hold_scan(void)
+{
+    extern volatile unsigned int g_crit_enter_tick;
+    rt_thread_t self;
+    unsigned int entered, now, held, nest;
+    if (!g_crit_armed) return;
+    entered = g_crit_enter_tick;
+    if (entered == 0) return;                       /* 无人持锁 */
+    now = rt_tick_get();
+    held = now - entered;
+    if (held < CRIT_HOLD_TICKS) return;             /* 正常临界区，放过 */
+    self = rt_thread_self();
+    bt_str("\r\n[crit!] HELD ");
+    bt_num(held);
+    bt_str(" ticks by ");
+    bt_str(self->parent.name[0] ? (const char *)self->parent.name : "<?>");
+    bt_str(" nest=");
+    nest = rt_critical_level();
+    bt_num(nest);
+    bt_str(" sp=");
+    bt_hex((unsigned int)(rt_uintptr_t)self->sp);
+    bt_str("\r\n");
+    {   /* ctx[0..7]：返回值所在的保存区（进 cri 前后的调用链） */
+        unsigned int base = (unsigned int)(rt_uintptr_t)self->stack_addr;
+        unsigned int top = base + (unsigned int)self->stack_size;
+        unsigned int sp = (unsigned int)(rt_uintptr_t)self->sp;
+        if (sp >= base + 64u && sp <= top) {
+            unsigned int *q = (unsigned int *)sp;
+            int k;
+            bt_str("[crit!] ctx=");
+            for (k = 0; k < 8; k++) { bt_hex(q[k]); bt_putc(' '); }
+            bt_str("\r\n");
+        }
+    }
+    th_dump_all();
+    g_crit_armed = 0;                               /* 一次封嘴防风暴 */
+}
+
 static const char *taunt_stat_str(unsigned int s)
 {
     static char b[8];
@@ -307,8 +360,6 @@ static unsigned int taunt_stat_ok(unsigned int st)
     if (st >= 0x20u && st <= 0x2Fu) return 1;
     return 0;
 }
-
-void taunt_scan(void);
 
 /* taunt 状态查询（shell 用） */
 void taunt_stat_query(void)
