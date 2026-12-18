@@ -187,6 +187,7 @@ static void wdt_watch_entry(void *arg)
     (void)arg;
     while (1) {
         rt_thread_mdelay(1000);
+        taunt_scan();        /* v279："谁先坏"检测——先于 WDT 判定 */
         if (g_wdt_reported) continue;
         /* v175：判据换成 ISR 置的 pending（距上次喂狗 >20s）——独立于
          * ota 线程活性（v174 教训：ota 和看守同源受害时判据失效）。 */
@@ -255,6 +256,103 @@ int line_is(const char *line, const char *cmd)   /* ota_app.c 命令解析用 */
  * 每块写 0x131000+file_pos 并 XIP 读回校验 → 完成后写复位原因(OTA=5)+WDT 复位
  * → bootloader 校验 ota 区头 → 拷 app 区 → 新固件起。 */
 
+/* ================= v279：TCB 踩踏实时巡检（"谁先坏"检测器） =================
+ * 背景（2026-12-18 深夜死后现场复盘）：延迟死后所有线程 stat=4/7（RT-Thread
+ * 无此合法组合：1=INIT/2=CLOSE/4=READY/8=SUSPEND/16=RUNNING）+ sp 指向满
+ * deadbeef 的未写区（RTT 栈填充值）⇒ 每个线程的 TCB 都被野数据覆盖。
+ * 死后 dump 只能看众生相，无法确定谁先坏 ⇒ 每 1s 遍历所有线程对象检查
+ * TCB 合法性，**抓到第一个坏的立即封嘴并报 name+现场**。
+ * 合法 stat：1/2/4/8/16 单值，或 |32(BUSY)/|64? —— 0x3F 掩码 + 白名单。 */
+static volatile unsigned int g_taunt_hits = 0;   /* 命中数（0=未坏过） */
+static unsigned int g_taunt_armed = 1;            /* 1=巡检中 */
+
+static const char *taunt_stat_str(unsigned int s)
+{
+    static char b[8];
+    b[0] = (s & 1u)  ? 'I' : '-';      /* INIT   */
+    b[1] = (s & 2u)  ? 'C' : '-';      /* CLOSE  */
+    b[2] = (s & 4u)  ? 'R' : '-';      /* READY  */
+    b[3] = (s & 8u)  ? 'S' : '-';      /* SUSPND */
+    b[4] = (s & 16u) ? 'X' : '-';      /* RUNNING*/
+    b[5] = 0;
+    return b;
+}
+
+static unsigned int taunt_sp_ok(rt_thread_t t)
+{
+    unsigned int lo = (unsigned int)(rt_uintptr_t)t->stack_addr;
+    unsigned int hi = lo + (unsigned int)t->stack_size;
+    unsigned int sp = (unsigned int)(rt_uintptr_t)t->sp;
+    if (sp < lo + 64u || sp > hi) return 0;             /* 连寄存器区都容不下=野 */
+    return 1;
+}
+
+static unsigned int taunt_name_ok(rt_thread_t t)
+{
+    const unsigned char *p = (const unsigned char *)t->parent.name;
+    int i;
+    for (i = 0; i < RT_NAME_MAX; i++)
+        if (p[i] != 0 && (p[i] < 0x20 || p[i] > 0x7E)) return 0;
+    return 1;
+}
+
+static unsigned int taunt_stat_ok(unsigned int st)
+{
+    switch (st) {                                   /* 白名单：常见组合 */
+        case 1:  case 2:  case 4:  case 8:  case 16:  case 12: case 24:
+        case 20: case 28: case 33: case 34: case 36: case 40: case 48:
+        case 49: case 52: case 56: case 44: case 18: case 26: case 50:
+        case 58: case 41: case 42: case 45: case 32:
+            return 1;
+        default: return 0;
+    }
+}
+
+void taunt_scan(void);
+
+/* taunt 状态查询（shell 用） */
+void taunt_stat_query(void)
+{
+    bt_str("[taunt] armed="); bt_num(g_taunt_armed);
+    bt_str(" hits="); bt_num(g_taunt_hits);
+    bt_str("\r\n");
+}
+
+void taunt_scan(void)
+{
+    static rt_object_t ptrs[24];
+    rt_thread_t t;
+    int nn, i;
+    if (!g_taunt_armed) return;
+    nn = rt_object_get_pointers(RT_Object_Class_Thread, ptrs, 24);
+    for (i = 0; i < nn; i++) {
+        unsigned int bad = 0, st;
+        const char *why = "?";
+        t = (rt_thread_t)(rt_uintptr_t)ptrs[i];
+        if ((unsigned int)(rt_uintptr_t)t < 0x20000000u) { why = "ptr"; bad = 1; goto hit; }
+        st = (unsigned int)(t->sched_thread_ctx.stat & 0x3Fu);
+        if (!taunt_stat_ok(st))   { why = "stat"; bad = 1; }
+        else if (!taunt_sp_ok(t)) { why = "sp";   bad = 1; }
+        else if (!taunt_name_ok(t)){ why = "name"; bad = 1; }
+        if (bad) {
+hit:
+            g_taunt_hits++;
+            bt_str("\r\n[taunt] HIT#"); bt_num(g_taunt_hits);
+            bt_str(" why="); bt_str(why);
+            bt_str(" name="); bt_str(t->parent.name[0] ? (const char *)t->parent.name : "<?>");
+            bt_str(" stat="); bt_num(st); bt_str("("); bt_str(taunt_stat_str(st)); bt_str(")");
+            bt_str(" sp="); bt_hex((unsigned int)(rt_uintptr_t)t->sp);
+            bt_str(" base="); bt_hex((unsigned int)(rt_uintptr_t)t->stack_addr);
+            bt_str(" sz="); bt_num((unsigned)t->stack_size);
+            bt_str(" tcb="); bt_hex((unsigned int)(rt_uintptr_t)t);
+            bt_str("\r\n");
+            th_dump_all();
+            g_taunt_armed = 0;              /* 一次命中即封嘴，避免风暴 */
+            return;
+        }
+    }
+}
+
 void th_dump_all(void)
 {
     static const char *const known[] = {
@@ -295,13 +393,17 @@ void th_dump_one(const char *name, rt_thread_t t)
     bt_str("  ");
     bt_str(name);
     bt_str(": stat=");
-    bt_num((unsigned)t->sched_thread_ctx.stat & 0x07u);
+    bt_num((unsigned)t->sched_thread_ctx.stat & 0x3Fu);
     bt_str(" sp=");
     bt_hex(sp);
     bt_str(" used=");
     bt_num(used);
     bt_str("/");
     bt_num((unsigned)t->stack_size);
+    bt_str(" base=");
+    bt_hex(base);
+    bt_str(" in=");
+    bt_num((used != 0xFFFFFFFFu) ? 1 : 0);
     /* v54：挂起线程的保存现场顶 6 字（rk 反查 = 它 blocking 在哪个函数）。
      * C-SKY 上下文自低地址：r0-r3/r12/r13(ipush) → r15 → r4-r11 → r18-r31。
      * 打印 sp[0..5]，其中 sp[?] 为返回地址——对 rtthread-w800.elf 的
