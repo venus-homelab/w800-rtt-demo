@@ -275,17 +275,33 @@ void ng_stk_report(void)
     bt_str("\r\n");
 }
 
+/* v303 变更：ng_check 返回值化——1=健康放行, 0=坏丢包。
+ * 背景（v302 现场铁证）：BAD 命中后原样放行 = 野 netif(0x6) 照样进
+ * etharp_update → L426 → X 0000 风暴。BAD 时丢包（pbuf 泄漏远优于
+ * 整机崩），这是止血不是修根因（mbox/pbuf 堆块被写花的源头另案）。 */
+static int ng_check2(const char *where, struct netif *nif, void *caller)
+{
+    int idx;
+    volatile unsigned char *b = (volatile unsigned char *)nif;
+
+    g_ng_check++;
+    if (!nif) return 0;
+    idx = ng_find(nif);
+    if (idx < 0 || b[0x34u] != 6u) { ng_bad(where, nif, caller); return 0; }
+    return 1;
+}
+
 void __real_etharp_input(struct pbuf *p, struct netif *netif);
 void __wrap_etharp_input(struct pbuf *p, struct netif *netif)
 {
-    ng_check("etharp_input", netif, __builtin_return_address(0));
+    if (!ng_check2("etharp_input", netif, __builtin_return_address(0))) return;
     __real_etharp_input(p, netif);
 }
 
 err_t __real_ethernet_input(struct pbuf *p, struct netif *netif);
 err_t __wrap_ethernet_input(struct pbuf *p, struct netif *netif)
 {
-    ng_check("ethernet_input", netif, __builtin_return_address(0));
+    if (!ng_check2("ethernet_input", netif, __builtin_return_address(0))) return ERR_OK;
     return __real_ethernet_input(p, netif);
 }
 
