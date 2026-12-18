@@ -292,7 +292,10 @@ static void heap_free(void *pv)
         if (!((link->block_size & heap->block_allocated_bit) != 0) ||
             (link->next_free_block != NULL)) {
             static unsigned g_hff_cnt = 0;
-            if (g_hff_cnt++ % 50 == 0) {
+            /* v314：50→5 次限频——[hff#] 是 heap 块头被写花/double-free 的
+             * 第一手指纹（v312 现场 0x20036170 就在 mbox/pbuf 堆区），
+             * 50 限频+串口撕裂 = 铁证被淹。 */
+            if (g_hff_cnt++ % 5 == 0) {
                 wm_printf_direct("[hff#%u] %p alloc %s:%d size %u next=%p\r\n",
                                  g_hff_cnt, (uint8_t *)link + wm_heaps.heap_struct_size,
                                  link->file ? link->file : "?", link->line,
