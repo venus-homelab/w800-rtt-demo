@@ -379,24 +379,22 @@ void ota_cmd_exec(const char *line)
         extern void smoke_entry(const char *ssid, const char *pwd);
         extern void scan_probe(void);
         if (strncmp(line, "wifi stop", 9) == 0) {
-            /* v271：stop 语义重定义——不再用 wm_nm_stop_wifi_station。
-             * 实锤（SDK 源码 wm_nm_wifi.c:112）：它发的 DISCONNECT 消息
-             * 处理里 free(sta_config)+sta_state=WM_NM_EXIT——nm 一次性
-             * 报废（官方设计 stop=用完即弃，官方重连走 reconnect 从不
-             * stop）。EXIT 后再连必踩"重新 calloc 配置+残留射频状态"
-             * 泥潭（实测第二次连接必失败、state 卡 10）。
-             * 新语义：wifi 层断开 + 停 AUTO_CONNECT 重连——不报废 nm、
-             * 配置保留，再次 `wifi <ssid> <pwd>` 直接在已 init 的 wifi 层
-             * 上重连（wm_wifi_init 幂等门闲 wifi_is_inited 未清）。 */
-            extern int wm_wifi_disconnect(void);
-            extern int wm_nm_wifi_station_reconnect_stop(void);
+            /* v273：stop 回归 wm_nm_stop_wifi_station（真断开）。
+             * v271 方案破产实测：wm_wifi_disconnect() 在 ota 线程调用
+             * 无效（blob 内部检查，返回 0 但 state 纹丝不动，25 次采样
+             * 恒 4；nm 线程调才有效——macsw blob 上下文敏感）。
+             * 代价：nm 层 stop 会 free(sta_config)+state=EXIT（wm_nm_wifi.c:112
+             * 实锤，官方 stop=用完即弃）。但 EXIT 态下 START_CONNECT
+             * 会自己重建（wm_nm_wifi.c:64 重新 calloc+wm_wifi_init 幂等
+             * 门闲+wifi 层从未 deinit）——t5 实证能走到 connect；v272
+             * 已撤掉 conn 观测窗的 stop 补刀（当时 EXIT 二次制造者），
+             * 自重建路径不再被干扰。代价可接受。 */
+            extern int wm_nm_stop_wifi_station(void);
             extern int wm_nm_get_wifi_station_state(void);
             int st = wm_nm_get_wifi_station_state();
-            int rd = wm_wifi_disconnect();
-            int rr = wm_nm_wifi_station_reconnect_stop();
+            int rs = wm_nm_stop_wifi_station();
             bt_str("[wifi] stop st="); bt_num((unsigned)st);
-            bt_str(" disc="); bt_num((unsigned)(rd < 0 ? -rd : rd));
-            bt_str(" rec_stop="); bt_num((unsigned)(rr < 0 ? -rr : rr)); bt_str("\r\n");
+            bt_str(" ret="); bt_num((unsigned)(rs < 0 ? -rs : rs)); bt_str("\r\n");
             return;
         }
         /* 备份入库时已按仓库规则脱敏：原为家里测试 AP 的 SSID/密码默认值。
