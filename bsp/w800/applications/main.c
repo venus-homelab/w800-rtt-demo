@@ -961,6 +961,15 @@ void ota_cmd_exec(const char *line)
         void *mq = (void *)g_mbox_cache;
         bt_str("[mbox] cache="); bt_hex((unsigned int)(rt_uintptr_t)mq);
         if (mq && ((struct rt_object *)mq)->type == 6u) {
+            /* v313：原始布局 dump——[6]/[7] 偏移推断失败（v312 实测
+             * pool=0/msgsz=262/max=0），先 dump 前 32B 重新对偏移 */
+            {
+                unsigned int *raw = (unsigned int *)mq;
+                int ri;
+                bt_str("\r\n  raw:");
+                for (ri = 0; ri < 8; ri++) { bt_hex(raw[ri]); bt_putc(' '); }
+                bt_str("\r\n");
+            }
             unsigned int *pool = (unsigned int *)((void **)mq)[2];
             unsigned int msgsz = ((unsigned short *)mq)[6];
             unsigned int maxm = ((unsigned short *)mq)[7];
