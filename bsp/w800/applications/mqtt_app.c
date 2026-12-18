@@ -122,11 +122,11 @@ unsigned int g_mqtt_ip_hex = 0;          /* v214：connect 时的网络序 IP（
  * 分配的线程在 socket() 内静默消失（无 FAIL 打印/无断言=PC 跑飞），
  * 先排除 rt_thread_create 堆栈分配因素。 */
 static struct rt_thread mqttctl_thread;
-static char mqttctl_stack[16384] __attribute__((aligned(8)));  /* v305：8K→16K——v302 现场实锤 mqttctl stack overflow(m8命令+遥测JSON深路径),195时代4K加到8K没根治,溢出踩堆=全部L426/L365/L315总根源 */
+static char mqttctl_stack[8192] __attribute__((aligned(8)));  /* v306：v305 的 16K 回滚——实锤 wpa_supplicant 24K 分配失败（v261 教训复现：16K 挤爆装配期堆）。减肥改静态化路线（mqttctl 单线程专属缓冲）。 */
 
 static void mqtt_pub_topic(int fd, const char *topic, const char *payload, int retained)
 {
-    unsigned char buf[80];
+    static unsigned char buf[80];   /* v306：static（同上） */
     unsigned int tlen = 0, plen = 0, rem, i = 0, k;
     while (topic[tlen]) tlen++;
     while (payload[plen]) plen++;
@@ -161,7 +161,7 @@ static int mqtt_topic_is(const char *pkt, long len, const char *topic)
  * 与调试接口 w800/cmd、w800/state 并存，互不影响。 */
 static void mqtt_pub_raw(int fd, const char *topic, const char *payload, unsigned int plen, int retained)
 {
-    unsigned char hdr[32];
+    static unsigned char hdr[32];   /* v306：static（同上，mqttctl 独占） */
     unsigned int tlen = 0, i = 0, k;
     while (topic[tlen]) tlen++;
     hdr[i++] = retained ? 0x31u : 0x30u;
@@ -176,8 +176,10 @@ static void mqtt_pub_raw(int fd, const char *topic, const char *payload, unsigne
 
 static void mqtt_ha_discovery(int fd)
 {
-    /* v25 官方固件同款 JSON（unique_id 不变 → HA 原实体直接复用） */
-    char cfg[384];
+    /* v25 官方固件同款 JSON（unique_id 不变 → HA 原实体直接复用）
+     * v306：static——mqttctl 单线程独占调用链（mqttc 探针手写自己的 pub），
+     * 384B 出栈（8K 栈溢出的减肥路线，替代 v305 已被实锤否决的 16K）。 */
+    static char cfg[384];
     int n = snprintf(cfg, sizeof(cfg),
         "{\"name\":\"Neptune LED\",\"unique_id\":\"w800_neptune_led\","
         "\"command_topic\":\"neptune/cmd/led\","
@@ -228,8 +230,8 @@ static void mqtt_thread_entry(void *arg)
     unsigned char sub[15] = {0x82, 0x0D, 0, 1, 0, 8,
                              'w','8','0','0','/','c','m','d', 0x00};
     unsigned char ping[2] = {0xC0, 0x00};
-    unsigned char rx[96];
-    char tbuf[64];                                /* v214：完整上报 payload */
+    static unsigned char rx[96];   /* v306：static 出栈（mqttctl 独占） */
+    static char tbuf[64];                         /* v306：static 出栈（mqttctl 独占） */
     extern unsigned int wm_heap_free_bytes(void);
     int fd, spin, r;
     long got;
