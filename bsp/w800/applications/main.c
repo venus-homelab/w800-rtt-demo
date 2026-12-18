@@ -260,7 +260,7 @@ void th_dump_all(void)
     static const char *const known[] = {
         "ota", "tshell", "led", "idle", "rfk", "uart0_rx",
         "tcpip_thread", "wm_nm", "event", "macsw",
-        "wpa_supplicant", "main", "mqttp", "mqttc", "wdt_watch", RT_NULL
+        "wpa_supplicant", "main", "mqttctl", "conn", "wdt_watch", RT_NULL
     };
     int i;
     for (i = 0; known[i] != RT_NULL; i++) {

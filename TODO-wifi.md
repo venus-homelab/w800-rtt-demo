@@ -44,6 +44,16 @@ app 镜像覆盖 ft 分区（专项三·ft tx_gain 全 0xFF 同源），射频�
 循环。**断开事件链就是专项二死链的触发器，保持连接=安全，断开=赌命**。
 另：连接成功后 ~14s 延迟死（X 风暴 sp=0xfff…）多次现形——专项二主线。
 
+**2026-12-18 深夜 wdt_watch 首个完整现场（v174 看守立功）**：
+ota 永挂（stat=4 SUSPEND）20.2s 不喂心跳 → wdt 取证：tick 仍在跑（非关中
+断），irq_off_max=20219ms=喂狗间隙；全线程栈顶返回地址同为 0x0800f516
+（rt_hw_interrupt_enable+4 附近，公共卡点待查）；idle/tshell/rfk 消失 →
+rt_thread_delete L619 断言风暴（idle cleanup 删野对象）。**延迟死形态：
+ota 永挂 → 20s → 调度核心坏**。同场实锤：MQTT 全链路代码自证清白——
+boot 后 116s 内 autostart→mqtt_ctrl_start→mqttctl→遥测(w800/state led=0
+up=116)全通，延迟死把 tcpip 拖半死后 mqttctl 卡死（假活 run=1）。th 命令
+known 列表旧名 mqttp/mqttc 已修为 mqttctl/conn（(none) 纯误导）。
+
 **v249~v251 补充（同夜）**：
 - [mb!] drop 实锤：tcpip mbox 里出现 type=0x7f8/2040（合法 0..6）+
   m1=0x735b03d（非堆非代码的数据碎片）= 消息块被写花实锤。
