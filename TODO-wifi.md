@@ -36,6 +36,14 @@ app 镜像覆盖 ft 分区（专项三·ft tx_gain 全 0xFF 同源），射频�
 导致连接链路不稳（连上 14s 后掉线/X 风暴）。找回前所有连接稳定性
 调优都是徒劳——专项二暂缓，优先级让位给 ft 参数。**
 
+**2026-12-18 断开链实锤（专项二的开关找到了）**：wifi stop 触发的断开
+事件链（wm_netif_delif + dhcpc stop + LOST_IP post + wm_wifi_disconnect）
+实测两种死法：①断开后重建 connect 卡 CONNECTING 2min 不自愈；②静置期
+直接 X 风暴死机（sp=0xfff64da0 野栈指针）。wm_wifi_deinit 更毒：wpa 退出
+链卡死（task-delete 毒链）→ s_nm_wifi.queue=NULL → L257 断言风暴+复位
+循环。**断开事件链就是专项二死链的触发器，保持连接=安全，断开=赌命**。
+另：连接成功后 ~14s 延迟死（X 风暴 sp=0xfff…）多次现形——专项二主线。
+
 **v249~v251 补充（同夜）**：
 - [mb!] drop 实锤：tcpip mbox 里出现 type=0x7f8/2040（合法 0..6）+
   m1=0x735b03d（非堆非代码的数据碎片）= 消息块被写花实锤。
