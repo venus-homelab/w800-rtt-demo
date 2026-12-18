@@ -61,7 +61,10 @@
 
 /* end of rt_strnlen options */
 /* end of klibc options */
-#define RT_NAME_MAX 12
+/* v264：12→16——tcpip_thread(12)/nm_sta_con_out(13)/wpa_supplicant(14)
+ * 频繁触发 "exceeds RT_NAME_MAX" 告警；16 一并覆盖。内存成本：
+ * 每个内核对象 name 字段 +4B，十几个对象 <100B。 */
+#define RT_NAME_MAX 16
 #define RT_USING_NANO
 #define RT_CPUS_NR 1
 #define RT_ALIGN_SIZE 8
