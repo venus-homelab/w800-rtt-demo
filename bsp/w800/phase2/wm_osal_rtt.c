@@ -153,6 +153,8 @@ static void smk_overflow_hook_install(void)
  * → 整机静默等 WDT（nm 线程就这么死的）。本钩子：bt_* 可靠通道打印 +
  * 自杀式删除当前线程（RTT defunct 机制回收）——坏线程死，全局活着
  * （ota/led/命令通道继续，保持可观测）。 */
+static volatile unsigned int g_assert_forensics_armed = 1;  /* v283:一次封嘴 */
+
 static void smk_assert_hook(const char *ex_string, const char *func, rt_size_t line)
 {
     extern void bt_str(const char *s);
@@ -169,6 +171,33 @@ static void smk_assert_hook(const char *ex_string, const char *func, rt_size_t l
     if (rt_interrupt_get_nest() == 0)
     {
         rt_thread_t self = rt_thread_self();
+        /* v283：肇 thread 第一现场（一次性，防风暴闸门）——L426 族断言就
+         * 发生在踩踏者自己的线程上下文，自删前把它的 TCB/栈保存区 dump
+         * 出来 = "被踩前最后状态"，比每秒巡检精确得多。 */
+        if (g_assert_forensics_armed && self)
+        {
+            unsigned int lo = (unsigned int)(rt_uintptr_t)self->stack_addr;
+            unsigned int hi = lo + (unsigned int)self->stack_size;
+            unsigned int sp = (unsigned int)(rt_uintptr_t)self->sp;
+            int k;
+            extern void bt_hex(unsigned int v);
+            extern void bt_putc(char c);
+            g_assert_forensics_armed = 0;
+            bt_str("[af!] thread=");
+            bt_str(self->parent.name[0] ? (const char *)self->parent.name : "<?>");
+            bt_str(" stat="); bt_num((unsigned)(self->sched_thread_ctx.stat & 0x3Fu));
+            bt_str(" sp="); bt_hex(sp);
+            bt_str(" base="); bt_hex(lo);
+            bt_str(" sz="); bt_num((unsigned)self->stack_size);
+            bt_str(" entry="); bt_hex((unsigned int)(rt_uintptr_t)self->entry);
+            bt_str("\r\n");
+            if (sp >= lo + 64u && sp <= hi) {
+                unsigned int *q = (unsigned int *)sp;
+                bt_str("[af!] ctx=");
+                for (k = 0; k < 16; k++) { bt_hex(q[k]); bt_putc(' '); }
+                bt_str("\r\n");
+            }
+        }
         if (self) rt_thread_delete(self);   /* 自删：切换走即不再回来 */
     }
 }
