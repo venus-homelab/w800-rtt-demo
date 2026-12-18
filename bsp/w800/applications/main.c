@@ -178,6 +178,64 @@ static unsigned char g_wdt_reported = 0;
 
 void th_dump_all(void);   /* 定义在本文件（ota_app.c 也用） */
 static void taunt_scan(void);
+/* ================= v295：netif 腐蚀哨兵 =================
+ * L426 断言语义 = netif->hwaddr_len != 6（LWIP_ASSERT 实锤，字段被踩）。
+ * 每秒读一次 lwip netif 的 hwaddr[6]+hwaddr_len，值一变即打印新旧值+
+ * tick——腐蚀时刻/腐蚀成什么直接可视化，不用等挂。hwaddr 布局先以
+ * netifdump 输出校正为准（当前按 MAC 02:42:57.. 连续 6 字节搜索）。 */
+static unsigned char ns_last_hw[8];
+static unsigned char ns_last_len = 0xFF;
+static unsigned char ns_init_done = 0;
+static unsigned int ns_changes = 0;
+static void netif_sentinel(void)
+{
+    extern void *wm_netif_get_netif(int type);
+    void *nf = wm_netif_get_netif(0);
+    unsigned char hw[6], len;
+    unsigned int k, base;
+    if (!nf) return;
+    { void *lwn = ((void **)nf)[1]; if (!lwn) return; base = (unsigned int)(rt_uintptr_t)lwn; }
+    /* 搜 MAC 模式：hwaddr[6] 连续 6B + 后跟 len（netif 前 128B 内扫） */
+    {
+        extern unsigned int wm_sys_fallback_mac_ready;
+        unsigned char *p = (unsigned char *)((void **)nf)[1];
+        for (k = 0; k < 128; k++) {
+            if (p[k] == 0x02 && p[k+1] == 0x42 && p[k+2] == 0x57) {
+                int j; int ok = 1;
+                for (j = 0; j < 6; j++) hw[j] = p[k+j];
+                len = p[k+6];
+                (void)ok; break;
+            }
+        }
+        if (k >= 128) return;   /* 没找到 MAC 模式=netif 结构异常，跳过 */
+    }
+    if (!ns_init_done) {
+        for (k = 0; k < 6; k++) ns_last_hw[k] = hw[k];
+        ns_last_len = len;
+        ns_init_done = 1;
+        return;
+    }
+    {
+        unsigned char hw_diff = 0, len_diff = 0;
+        for (k = 0; k < 6; k++) if (hw[k] != ns_last_hw[k]) hw_diff = 1;
+        if (len != ns_last_len) len_diff = 1;
+        if ((hw_diff || len_diff) && ns_changes < 24) {
+            ns_changes++;
+            bt_str("\r\n[nif!] netif CHANGED tick=");
+            bt_num(rt_tick_get());
+            bt_str(" len "); bt_num(ns_last_len); bt_str("->"); bt_num(len);
+            bt_str(" hw ");
+            for (k = 0; k < 6; k++) { bt_hex(ns_last_hw[k]); bt_putc(':'); }
+            bt_str("-> ");
+            for (k = 0; k < 6; k++) { bt_hex(hw[k]); bt_putc(':'); }
+            bt_str(" base="); bt_hex(base);
+            bt_str("\r\n");
+        }
+        for (k = 0; k < 6; k++) ns_last_hw[k] = hw[k];
+        ns_last_len = len;
+    }
+}
+
 static void crit_hold_scan(void);
 static void th_dump_one(const char *name, rt_thread_t t);
 
@@ -192,6 +250,7 @@ static void wdt_watch_entry(void *arg)
         rt_thread_mdelay(1000);
         taunt_scan();        /* v279："谁先坏"检测——先于 WDT 判定 */
         crit_hold_scan();    /* v282：临界区持有者取证——先于 WDT 判定 */
+        netif_sentinel();    /* v295：netif 腐蚀哨兵——值变即现形 */
         if (g_wdt_reported) continue;
         /* v175：判据换成 ISR 置的 pending（距上次喂狗 >20s）——独立于
          * ota 线程活性（v174 教训：ota 和看守同源受害时判据失效）。 */
