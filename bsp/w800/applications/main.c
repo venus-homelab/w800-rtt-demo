@@ -298,14 +298,14 @@ static unsigned int taunt_name_ok(rt_thread_t t)
 
 static unsigned int taunt_stat_ok(unsigned int st)
 {
-    switch (st) {                                   /* 白名单：常见组合 */
-        case 1:  case 2:  case 4:  case 8:  case 16:  case 12: case 24:
-        case 20: case 28: case 33: case 34: case 36: case 40: case 48:
-        case 49: case 52: case 56: case 44: case 18: case 26: case 50:
-        case 58: case 41: case 42: case 45: case 32:
-            return 1;
-        default: return 0;
-    }
+    /* v281 修正：vendor 新版 RT-Thread stat 语义 =
+     * INIT=0/CLOSE=1/READY=2/RUNNING=3/SUSPEND(int)=4（rtdef.h:616-619
+     * 实锤，老 1/2/4/8/16 是记劈——v280 误报 wdt_watch(stat=3=RUNNING)
+     * 的根因）。合法 = 低 4 位组合（0..15）或带高位 signal/busy 位
+     * （0x20..0x2F）的扩展组合；0x30 以上=野。 */
+    if (st <= 15u) return 1;
+    if (st >= 0x20u && st <= 0x2Fu) return 1;
+    return 0;
 }
 
 void taunt_scan(void);
@@ -791,6 +791,12 @@ void ota_cmd_exec(const char *line)
                 g_dbg_mask ^= 0x10;
                 bt_str("\r\n[dbg] boot log ");
                 bt_str((g_dbg_mask & 0x10) ? "ON\r\n" : "OFF\r\n");
+            } else if (line_is(a, "sg")) {
+                /* v281：bit5=sched_guard dump 门控（修复逻辑常开，dump 默认静音；
+                 * 开机那轮 [SG] irq-repaired 全量 dump 用户判定噪声） */
+                g_dbg_mask ^= 0x20;
+                bt_str("\r\n[dbg] sg dump ");
+                bt_str((g_dbg_mask & 0x20) ? "ON\r\n" : "OFF\r\n");
             } else if (line_is(a, "sha1")) {
                 /* v153：wm_drv_sha1_start 调用方跟踪（定位 PBKDF2 干扰源） */
                 extern int g_eh_trace;

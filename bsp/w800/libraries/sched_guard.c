@@ -62,12 +62,19 @@ static void sg_switch_hook(struct rt_thread *from, struct rt_thread *to)
 }
 
 /* ---------- 现场打印 ---------- */
+extern volatile unsigned int g_dbg_mask;
+
 static void sg_dump_line(const char *why, void *bad)
 {
     extern void bt_str(const char *s);
     extern void bt_hex(unsigned int v);
     extern void bt_num(unsigned int v);
     int prio;
+
+    /* v281：dump 默认静音（g_dbg_mask bit5=0x20，dbg sg 打开）——修复逻辑
+     * 不受影响（routine 仍在 rt_interrupt_leave 里跑），只是开机那轮
+     * irq-repaired 全量 dump 太吵。 */
+    if (!(g_dbg_mask & 0x20u)) return;
 
     bt_str("\r\n[SG] ");
     bt_str(why);
