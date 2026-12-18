@@ -405,6 +405,21 @@ err_t __wrap_etharp_output(struct netif *netif, struct pbuf *q, const ip4_addr_t
     return __real_etharp_output(netif, q, ipaddr);
 }
 
+/* ============ v310：etharp_update_arp_entry 收网（L426 断言前） ============
+ * nm 实锤全局符号（T），etharp_input/timer(arp 老化)/etharp_raw 三条路径
+ * 全部必经此处——L426 断言语义即 netif->hwaddr_len!=6，在它 wrap 入口
+ * 用 ng_check2 判决：野 netif(如 0x6)直接丢包不进断言。同时打 caller
+ * 分辨路径（输入=0x0806xxxx etharp_input / timer=0x0806xxxx etharp_timer）。 */
+err_t __real_etharp_update_arp_entry(struct netif *netif, const ip4_addr_t *ipaddr,
+                                     struct eth_addr *ethaddr, u8_t flags);
+err_t __wrap_etharp_update_arp_entry(struct netif *netif, const ip4_addr_t *ipaddr,
+                                     struct eth_addr *ethaddr, u8_t flags)
+{
+    if (!ng_check2("etharp_update", netif, __builtin_return_address(0)))
+        return ERR_VAL;    /* 野 netif：丢包不进 lwip（原路返回即放弃本 ARP 更新） */
+    return __real_etharp_update_arp_entry(netif, ipaddr, ethaddr, flags);
+}
+
 /* ============ RX 回调注册拦截（v232）============
  * wm_lwip_input 是 obj 内 static，--wrap 不生效；改拦截跨 obj 的注册函数
  * wm_wifi_drv_set_sta_rx_data_callback(cb, priv)：注册时换成我们的蹦床

@@ -954,6 +954,39 @@ void ota_cmd_exec(const char *line)
                 bt_str("\r\n[dbg] ? (status|on|off|log|sys)\r\n");
             }
         }
+    } else if (line_is(line, "mboxinfo")) {
+        /* v311：mbox 哨兵按需体检（替代 v307 的 dbg boot 周期打印——
+         * 打印洪水本身是连接期干扰源，v247 记录+用户 2026-12-19 实测）。 */
+        extern volatile void *g_mbox_cache;
+        void *mq = (void *)g_mbox_cache;
+        bt_str("[mbox] cache="); bt_hex((unsigned int)(rt_uintptr_t)mq);
+        if (mq && ((struct rt_object *)mq)->type == 6u) {
+            unsigned int *pool = (unsigned int *)((void **)mq)[2];
+            unsigned int msgsz = ((unsigned short *)mq)[6];
+            unsigned int maxm = ((unsigned short *)mq)[7];
+            unsigned int i, bad = 0;
+            bt_str(" pool="); bt_hex((unsigned int)(rt_uintptr_t)pool);
+            bt_str(" msgsz="); bt_num(msgsz);
+            bt_str(" max="); bt_num(maxm);
+            bt_str("\r\n");
+            if (pool && msgsz && maxm && maxm <= 256) {
+                for (i = 0; i < maxm; i++) {
+                    unsigned int *mw = (unsigned int *)((char *)pool + i * msgsz);
+                    if (mw[0] > 6u) { bad++; continue; }
+                    if (mw[0] == 2u) {
+                        struct netif *nf = (struct netif *)mw[2];
+                        if ((unsigned int)(rt_uintptr_t)nf >= 0x20000000u &&
+                            (unsigned int)(rt_uintptr_t)nf < 0x20080000u &&
+                            *((volatile unsigned char *)nf + 0x34u) != 6u) bad++;
+                    }
+                }
+            }
+            bt_str("[mbox] bad_slots="); bt_num(bad);
+            bt_str("/"); bt_num(maxm);
+        } else {
+            bt_str(" (not mq/未缓存)");
+        }
+        bt_str("\r\n");
     } else if (line_is(line, "netifdump")) {
         /* v294：L426 锁定工具——断言语义实锤 netif->hwaddr_len != 6（netif
          * 字段被踩）。拿 wm_netif_get_netif(0)+wrap[1]=lwip netif*，dump 前

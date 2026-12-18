@@ -304,17 +304,10 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
         extern volatile void *g_mbox_cache;
         void *mq = (void *)*mbox;
         static void *last_mq = RT_NULL;
-        if (mq != last_mq) {
-            last_mq = mq;
-            {
-                extern volatile unsigned int g_dbg_mask;
-                if (g_dbg_mask & 0x10u)
-                    rt_kprintf("[mbox] cache=%p pool=%p msgsz=%u max=%u type=%u\r\n",
-                               mq, ((void **)mq)[2],
-                               ((unsigned short *)mq)[6], ((unsigned short *)mq)[7],
-                               ((struct rt_object *)mq)->type);
-            }
-        }
+        /* v311：周期体检打印摘除（dbg boot 一开=BOOTLOG 洪水=连接风暴期
+         * 拖慢路径，用户实测"开 dbg boot 稳定性更差"）。按需改走 mboxinfo
+         * 命令（main.c），这里只静默更新 last_mq。 */
+        (void)last_mq;
         g_mbox_cache = mq;
     }
     if ((mbox == RT_NULL) || (*mbox == SYS_MBOX_NULL) || !SMK_MBOX_Q_OK(*mbox)) {

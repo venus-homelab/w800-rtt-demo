@@ -63,7 +63,9 @@ EH_WRAPS = [
     'etharp_input',                   # ARP 入口同验
     'wm_wifi_drv_set_sta_rx_data_callback',  # RX 蹦床接管（priv 现形）
     'netif_add',                      # netif 登记（ng_tab）
+    'etharp_update_arp_entry',        # v310：L426 断言前收网（全部路径汇聚点）
 ]
+print("[wraps]", EH_WRAPS)
 for _s in EH_WRAPS:
     env['LINKFLAGS'] += ' -Wl,--wrap=' + _s
 
