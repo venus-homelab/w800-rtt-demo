@@ -1180,30 +1180,14 @@ void scan_probe(void)
 
 void netinfo_probe(void)
 {
-    void *netif;
-    unsigned int *p;
-    int i, found = 0;
+    /* v262：精简——只输出 state + IP（用户要求）。F 计划判决矩阵/RX 观测/
+     * 多路 IP 探测全部挂 dbg boot（bit4）门控，需要排障时临时打开。 */
+    extern int wm_nm_get_wifi_station_state(void);
+    int st = wm_nm_get_wifi_station_state();
+    rt_kprintf("\r\n[NET] nm state=%d\n", st);
 
-    rt_kprintf("\r\n[NET] nm state=%d\n",
-               wm_nm_get_wifi_station_state());
-    /* ===== F 计划（2026-12-11 17:05）：hw_init 链判决铁证（纯读零风险）=====
-     * 链路（反汇编实锤）:
-     *   wm_wifi_init@0x805a274  [幂等门 0x20004d98]
-     *     → wm_wpa_supplicant_init + sem_acquire(-1) 等 wpa ready
-     *     → wm_wifi_load_cfg@0x801b048 (NVS 读配置)
-     *   (nm_start 不经此链! 只发 nm_core_send_msg 消息)
-     *   wm_wifi_driver_init@0x8066998(组件/设备表指针调)
-     *     → wm_wifi_drv_init@0x801b9c8 → tls_wl_init@0x801ca10 [幂等门 0x200030c8]
-     *        → tls_wl_hw_init@0x801dbf0
-     *           → 0x40000E04 |= 0x38 上电
-     *           → tls_wl_bbp_init / tls_wl_rc_init (RF 频点表 → 0x40001408)
-     *           → MAC(0x40001480)+0x30=7 / +0x44=0x10050030 芯片ID
-     * 判定矩阵:
-     *   wl_inited==0        → tls_wl_init 没跑 → hw_init 没执行 → MAC 全裸 → 中断不来(吻合)
-     *   MAC+0x44!=0x10050030 → hw_init 前半跑了尾段没到
-     *   MAC+0x44==芯片ID     → hw_init 跑完 → 问题在更下层(RF/中断触发)
-     */
-    {
+    if (g_dbg_mask & 0x10u) {
+        /* ---- F 计划判决矩阵（原样保留，BOOTLOG 门控） ---- */
         volatile unsigned int *wl_inited    = (volatile unsigned int *)0x200030c8u;
         volatile unsigned int *wifi_init_ok = (volatile unsigned int *)0x20004d98u;
         volatile unsigned int *p_drv_ctx    = (volatile unsigned int *)0x20004da8u;
@@ -1215,119 +1199,26 @@ void netinfo_probe(void)
                    *wl_inited, *wifi_init_ok, *p_drv_ctx);
         rt_kprintf("[F] g_drv_flag@20004da4=%08x pmu+4@40000E04=%08x\n",
                    *g_drv_flag, *pmu_gate);
-        rt_kprintf("[F] MAC+0x30=%08x(hw_init尾写7) MAC+0x44=%08x(应=0x10050030)\n",
-                   MAC[0x30/4], MAC[0x44/4]);
-        rt_kprintf("[F] wifi_cfg@200055f0[0]=%08x [1]=%08x [2]=%08x\n",
-                   wifi_cfg[0], wifi_cfg[1], wifi_cfg[2]);
-        if (*wifi_init_ok == 0)
-            rt_kprintf("[F] dm: wm_wifi_init 幂等门=0 -> 顶层 wifi_init 从未跑完(wpa sem 死等 or 未调)\n");
-        if (*wl_inited == 0)
-            rt_kprintf("[F] dm: tls_wl_init 幂等门=0 -> hw_init 从未执行 -> MAC 全未配置 -> 中断不来 (=实测吻合)\n");
-        else if (MAC[0x44/4] == 0x10050030u)
-            rt_kprintf("[F] dm: hw_init 完整跑过(芯片ID在) -> 焦点下移到 RF 触发/中断 delay 链\n");
-        else
-            rt_kprintf("[F] dm: hw_init 前半跑过尾段未到 -> bbp/rc/MAC 写入链中断\n");
+        rt_kprintf("[F] MAC+0x30=%08x MAC+0x44=%08x\n", MAC[0x30/4], MAC[0x44/4]);
+        (void)wifi_cfg;
     }
 
-    /* v86：官方 API 读结构化 IP 信息（替代原“扫内存猜 IP”——.bss 漂移后
-     * 偏移不可靠）。wm_ip_addr_t 是 union，IPv4 在 .addr 字段（4 字节）。 */
+    /* v262：IP 输出（wm_net_stack_get_ip 官方路径，netif 从包装 +4 解引用） */
     {
-        extern int wm_nm_get_netif_ip_info(void *netif, void *ip_info);
-        struct { struct { unsigned int addr; } ip, mask, gw; } ipi;
-        void *nmnetif;
-        extern void *wm_nm_get_netif(void);
-        memset(&ipi, 0, sizeof(ipi));
-        nmnetif = wm_nm_get_netif();
-        rt_kprintf("[net] nm_netif=%p\n", (void *)nmnetif);
-        if (nmnetif && wm_nm_get_netif_ip_info((void *)nmnetif, &ipi) == 0) {
-            rt_kprintf("[net] ip=%u.%u.%u.%u mask=%u.%u.%u.%u gw=%u.%u.%u.%u\n",
-                       ipi.ip.addr & 0xFF, (ipi.ip.addr >> 8) & 0xFF,
-                       (ipi.ip.addr >> 16) & 0xFF, (ipi.ip.addr >> 24) & 0xFF,
-                       ipi.mask.addr & 0xFF, (ipi.mask.addr >> 8) & 0xFF,
-                       (ipi.mask.addr >> 16) & 0xFF, (ipi.mask.addr >> 24) & 0xFF,
-                       ipi.gw.addr & 0xFF, (ipi.gw.addr >> 8) & 0xFF,
-                       (ipi.gw.addr >> 16) & 0xFF, (ipi.gw.addr >> 24) & 0xFF);
-        }
-    }
-    netif = wm_netif_get_netif(0);          /* WM_NETIF_TYPE_WIFI_STA=0 */
-    rt_kprintf("[net] netif=%p\n", netif);
-    /* v132：官方 wm_net_stack_get_ip 读 IP（netif 从包装 +4 解引用） */
-    {
+        void *netif = wm_netif_get_netif(0);   /* WM_NETIF_TYPE_WIFI_STA=0 */
         extern int wm_net_stack_get_ip(void *netif, void *ip, void *mask, void *gw);
         if (netif) {
             void **wrap = (void **)netif;
-            void *lwnetif = wrap[1];   /* wm_netif_t{type, netif} */
-            unsigned int ip, mask, gw;
+            void *lwnetif = wrap[1];
+            unsigned int ip = 0, mask = 0, gw = 0;
             int r = wm_net_stack_get_ip(lwnetif, &ip, &mask, &gw);
-            rt_kprintf("[net] get_ip ret=%d ip=%08x mask=%08x gw=%08x\n",
-                       r, ip, mask, gw);
             if (r == 0 && ip) {
-                rt_kprintf("[net] IP=%u.%u.%u.%u\n",
+                rt_kprintf("[NET] IP=%u.%u.%u.%u\n",
                            ip & 0xFF, (ip >> 8) & 0xFF, (ip >> 16) & 0xFF, (ip >> 24) & 0xFF);
+            } else if (g_dbg_mask & 0x10u) {
+                rt_kprintf("[NET] get_ip ret=%d (dbg boot 看详情)\n", r);
             }
         }
     }
-    /* v105：RX 链路观测（netif 结构前 40 字扫 ethernet_input 指针+计数域）。
-     * lwip netif 布局：ip@~0x14 附近、input 函数指针在前 0x30 内。
-     * 扫 0x80xxxxxx 形态的指针 = input/output/linkoutput 回调是否挂好。 */
-    if (netif) {
-        unsigned int *q = (unsigned int *)netif;
-        int i;
-        rt_kprintf("[net] netif ptrs:");
-        for (i = 0; i < 12; i++) {
-            unsigned int v = q[i];
-            if ((v >> 24) == 0x08 && (v & 1) == 0)
-                rt_kprintf(" +%02x=%p", i * 4, (void *)v);
-        }
-        rt_kprintf("\n");
-    }
-    if (!netif) return;
-
-    /* lwIP netif: ip_addr 在偏移 ~0x14；扫前 80B 找合理 IPv4 形态 */
-    p = (unsigned int *)netif;
-    for (i = 0; i < 20; i++) {
-        unsigned int v = p[i];
-        if (v == 0 || v == 0xffffffffu) continue;
-        /* 家用网段形态 192.168.x / 10.x 才报（过滤掉指针/长度字段） */
-        if ((v & 0xffff0000u) == 0xa8c00000u || (v & 0xff000000u) == 0x0a000000u) {
-            rt_kprintf("[net] netif+%02x = %u.%u.%u.%u  ← 疑似IP\n",
-                       (unsigned)(i * 4),
-                       (v >> 24) & 0xff, (v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff);
-            found++;
-        }
-    }
-    if (!found) rt_kprintf("[net] 未发现网段IP(DHCP未完成?)\n");
-
-    /* C 计划诊断：g_sw_irq_vector 表（0x20004e3c, 8B/项：handler+arg）。
-     * irq_interrupt_entry 从 PSR 取外设号(1=MAC) → 读 [3+1*8]。
-     * handler==0 = SDK 的 attach_sw_vector 没挂上（问题在软件层）；
-     * 非0 = handler 在（问题在中断触发/RF 层）。 */
-    {
-        volatile unsigned int *g_sw_irq_vector = (volatile unsigned int *)0x20004e3cu;
-        unsigned int mac_h  = g_sw_irq_vector[1 * 2 + 0];
-        unsigned int mac_a  = g_sw_irq_vector[1 * 2 + 1];
-        unsigned int dma_h  = g_sw_irq_vector[4 * 2 + 0];
-        unsigned int uart_h = g_sw_irq_vector[16 * 2 + 0];
-        rt_kprintf("[net] g_sw_irq_vector@%p MAC(h=%08x a=%08x) DMA(h=%08x) UART0(h=%08x)\n",
-                   (void *)g_sw_irq_vector, mac_h, mac_a, dma_h, uart_h);
-        rt_kprintf("[net] ISER=%08x IABR=%08x ISPR=%08x\n",
-                   *(volatile unsigned int *)0xE000E100u,
-                   *(volatile unsigned int *)0xE000E300u,
-                   *(volatile unsigned int *)0xE000E200u);
-        if (mac_h == 0)
-            rt_kprintf("[NET] MAC handler 未挂 → 软件层\n");
-        else
-            rt_kprintf("[NET] MAC handler 已挂 → 触发层\n");
-
-        /* R12 预提取：MAC 控制器基址 0x40001480（tls_wl_mac_isr 反汇编：
-         * movi r3,5248; bitset r3,30），中断状态/使能 = +0x40/+0x3c。
-         * handler 已挂但中断不来时，这两个寄存器就是最后一层的证据。 */
-        {
-            volatile unsigned int *MAC = (volatile unsigned int *)0x40001480u;
-            rt_kprintf("[net] MAC+0x40=%08x +0x3c=%08x +0x10=%08x (基址0x40001480)\n",
-                       MAC[0x40/4], MAC[0x3c/4], MAC[0x10/4]);
-            rt_kprintf("[net] → +0x40 bit0/中断未清?=ISR积压; =0=MAC没产生中断(RF层)\n");
-        }
-    }
-
 }
+
