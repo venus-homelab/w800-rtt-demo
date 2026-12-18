@@ -199,3 +199,61 @@ autostart 复现路径实锤（MQTT broker=本机 1883 在跑）：
    L618 断言风暴）：stop 路径需等线程死透再允许 start（或重启）。
    （ft 区 tx_gain 议题 v280 已证伪关闭：SDK 全 0xFF 是合法缺省态，
    详见 commit 6d91f72；OTA×WiFi 竞态 v252 已修复，细节见 WIFI.md。）
+
+
+---
+
+## 【2026-12-19 结案归档】专项一最终状态
+
+**结论：腐化扇区定位完成；第一写手指认不了（SDK blob 闭源）。**
+
+### 最终因果链（19 轮实锤闭合）
+
+```
+[第一推动，闭源内部] blob（RX/wpa 后台线程）越界写
+   ↓ 判据：MQTT 从未开启污染照现（v316 用户实测）；RX 入口 priv 恒健康
+     （[ng] rx# 铁证）；mbox buffer 内出现规律模式 0x6c620020/0x10 步进 3/
+     0xe(=pbuf ref偏移)/0x1c(=pbuf RAM payload长) = 结构偏移赋值类写
+[扇区①] tcpip mbox 消息 buffer（wm_heap 块）被写花
+   → [mb!] msg=0x10540000（三次同值）、netif 字段=0x6
+[扇区②] tcpip fetch 坏消息 → ethernet_input:252 free_and_return
+   → pbuf_free 撞 ref=0（[pg!] BAD pbuf 现行，caller=ethernet_input:252）
+   → double-free/野 free → 同一 wm_heap 块 free 链腐化（[hff#] 同址）
+[扇区③] 泛化：memp 池/TCB/arp_table/netif IP 全被殃及
+   → L426(hwaddr_len)/L365(memp)/L315(conn/pcb)/L1661(dhcp)/野netif=6
+   → sof 野 TCB → rt_thread_delete L619 风暴 → X0000
+```
+
+### 已闭环修复（本轮项目净产出）
+
+| 版本 | 修复 | 地位 |
+|---|---|---|
+| v252 | OTA×WiFi 竞态（收包提权 rt2） | ✅ 验证 |
+| v276/v277 | 断开链定性：wifi stop 禁用（断开=死机） | ✅ 实锤 |
+| v284 | autostart 移出 ota 线程（conn 专属线程承接）+ AUTOSTART 死宏修复 | ✅ |
+| v297/v298 | af! 肇现场取证（__assert_fail + 真 SP 内联汇编）+ ng 观测层恢复上线 | ✅ |
+| v302/v305 | L315 conn/pcb 竞态修（SO_LINGER RST）+ 16K 栈实验（否决回滚） | ✅ |
+| v306 | **mqttctl 8K 栈溢出根治**（静态化出栈 ~650B，overflow 消失实证） | ✅ |
+| v303/v307/v308/v309 | 野 netif 五路径拦截（BAD-WILD 丢包，系统不再 X 风暴） | ✅ |
+| v310 | etharp_update wrap（L426 断言前收网） | ✅ |
+| v316 | **pbuf_guard**（free 时 header 体检，现行抓拍：块址+字段+caller） | ✅ |
+
+### 稳定现状（可日常使用）
+
+- ng 拦截 + [pg!]/[hff!] 保命：系统遇污染**丢包不死机**，WiFi/MQTT/HA 照常
+- 极端情况：WDT 30s 自复位 → 自动重连恢复
+- MQTT autostart 可选开（本地 wifi_config.h WIFI_CFG_AUTOSTART）
+
+### 根治路径（需外部条件，非本移植层能解）
+
+1. **SDK blob 源码级定位**：拿到 libxt804.a/libmacsw.a 对应源码 or 官方
+   mark（写者在其 RX/wpa 后台线程；本移植层所有旁路手段已用尽）
+2. **替代 SDK**：换不开源 blob 的 Wi-Fi 方案（工作量大）
+3. **隔离性规避**：若日后某功能可裁（如 HA discovery/scan），裁掉可缩小
+   腐化面
+
+### 归档说明
+
+本文件至此封存。后续重新开挖时：先看 §专项一 的"下一步实验"与本节最终链；
+观测层代码（netif_guard/mbox_post_hook/pbuf_guard/eapol_hook）全部在位，
+`git log --oneline` 可追溯每轮改动的动机与判据。
