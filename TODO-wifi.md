@@ -101,6 +101,35 @@ flash-full 全片连续可靠（v292/v294/v295 三连）；**"device disconnecte
 SerialException 的真面目=目标死机→CH343 USB 重连**（不是端口被占，
 过去 5 次误判）。OTA 仍需 RESET 后静置窗（半假活态传必断）。
 
+### 2026-12-18 深夜·调用链实锤 + L426 机制定案（v297 af! 深 dump）
+
+**320B 深 dump 首次拿到完整调用链**（addr2line 全解，栈新→旧）：
+```
+tcpip_thread(entry=0x08058fbc)
+→ ethernet_input(ethernet.c:207)
+  → etharp_input(etharp.c:699)                    ← ARP 分支
+    → etharp_update_arp_entry(etharp.c:432)        ← L426 断点(hwaddr_len!=6)
+```
+**域定界（nm/readelf 实锤）**：.text=0x0800f400~0x08067f10，其外皆
+rodata（ctx 前 16 字里的 0x0807xxxx 全是常量指针，不是返回地址；
+v296 修：真实 SP 必须内联汇编，thread->sp 是上次切出的陈旧值）。
+
+**netif 来源链（SDK 源码实锤）**：
+`wm_netif_set_input_lwip` → `set_sta_rx_data_callback(wm_lwip_input,
+netif->netif)`（RX priv = lwip netif*）→ RX → `netif->input(p,netif)`
+→ tcpip_input。**⇒ L426 断言的 netif 就是 RX 注册时的 priv**。
+
+**机制定案**：delif/free 旧 netif 与 RX 回调 priv 的生命周期竞态——旧
+priv 成野指针进 etharp_update → hwaddr_len 野。wm_nm_core 的
+disconnect_handle【每次断线都 delif+reconnect(1s)】（连接成功后
+link 抖动/deauth/DHCP 续约都会触发）= "保持连接也死"的真根因。
+ng_rx_trampoline（v232，RX-PRIV BAD 前哨）与 ng_check（[ng] BAD in
+ethernet_input/etharp_input，判定同为 hwaddr_len!=6）就是抓它的哨。
+
+**下一轮复现关键看点**：`[ng] RX-PRIV BAD`（RX 时刻 priv 野实证）/
+`[ng] BAD in ethernet_input`（etharp_update 前一刻 netif 已坏）。
+若 ng 全静默而 L426 照旧 ⇒ netif 来自 INPKT mbox 路径非 RX。
+
 ### 2026-12-18 夜·v281 复现实锤（推进一级）
 
 autostart 复现路径实锤（MQTT broker=本机 1883 在跑）：
