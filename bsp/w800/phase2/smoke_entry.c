@@ -235,9 +235,11 @@ static void conn_thread_entry(void *param)
         for (i = 0; i < 30; i++) {
             int st_now = wm_nm_get_wifi_station_state();
             if (st_now == 3) {
-                extern int wm_nm_stop_wifi_station(void);
-                int dr = wm_nm_stop_wifi_station();
-                BOOTLOG("[conn] DISCONNECTED detected t=%ds, stop ret=%d\n", i, dr);
+                /* v271：不再发 wm_nm_stop_wifi_station——EXIT 制造者实锤
+                 * （wm_nm_wifi.c:112 free(sta_config)+state=EXIT），且
+                 * AUTO_CONNECT 的重连在 PMK 修复后能成（v141c 时代防的
+                 * X 风暴已过时）。检测到断开只记录，重连交给 SDK。 */
+                BOOTLOG("[conn] DISCONNECTED detected t=%ds (reconnect by SDK)\n", i);
                 break;
             }
             extern int send_to_wpa_supplicant_ctrl_iface(int type, const char *cmd, void *extra);
@@ -249,15 +251,13 @@ static void conn_thread_entry(void *param)
         {
             int st = wm_nm_get_wifi_station_state();
             BOOTLOG("[conn] state after 30s = %d (0=init 2=CONNECTED 4=GOT_IP)\n", st);
-            /* v140：未 GOT_IP 则断开+堆快照（隔离重试泄漏实验）。
-             * 断开后由外部 shell 重发 wifi 命令控制重试次数。 */
+            /* v140/v271：未 GOT_IP 时不发 stop（EXIT 制造者，见上）。
+             * AUTO_CONNECT 每 1s 自动重试；堆快照保留（重试泄漏观测）。 */
             if (st != 4) {
-                extern int wm_nm_stop_wifi_station(void);
-                int dr = wm_nm_stop_wifi_station();
-                rt_thread_mdelay(500);   /* 等 free 完成 */
+                rt_thread_mdelay(500);
                 unsigned int *h = (unsigned int *)0x20009698;   /* wm_heaps */
-                BOOTLOG("[conn] stop ret=%d wm_heap: free=%u allocs=%u frees=%u\n",
-                           dr, h[1], h[3], h[4]);
+                BOOTLOG("[conn] no ip, auto-reconnect on; wm_heap: free=%u allocs=%u frees=%u\n",
+                           h[1], h[3], h[4]);
             }
         }
         smk_led_blink(3);
