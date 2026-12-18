@@ -50,6 +50,13 @@ HA/MQTT 无反应 → `mosquitto_sub -h 127.0.0.1 -t w800/state -v` 看
 CONNECTING 2min 不自愈 / 静置直接 X 风暴 / wpa 退出链卡死（L257 nm
 queue=NULL）。**保持连接或整机重启是唯一姿势。**
 
+### 2026-12-18 晚·确定性复现开关（用户提供）
+**开 MQTT autostart → 过一会 → L426 断言 → 设备挂**（用户实测稳定复现）。
+本轮实验目标：v279 taunt 巡检器（v284 固件已在位，此前根本没上线过）
+每秒抓第一个坏 TCB；v249 的 [mb!] drop 带 msg 指针+块内容 dump 同时留证。
+**烧录纪律（血泪）：本地改 wifi_config.h AUTOSTART=1 → scons → pack-fls.sh
+→ OTA。scons 只产 bin，不 pack 就是刷旧 img，v279~v282 四轮假失败皆因此。**
+
 ### 下一步实验（按优先级）
 1. **"谁先坏"检测器（v279 已编未上线）**：wdt_watch 每秒
    rt_object_get_pointers 遍历全部线程，校验 stat 白名单 / sp∈栈区 /
