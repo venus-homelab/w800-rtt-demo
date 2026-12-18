@@ -35,6 +35,7 @@
 #include "lwip/etharp.h"
 #include "lwip/ip.h"
 #include "netif/ethernet.h"
+#include <rtdef.h>          /* v304：rt_uintptr_t */
 
 extern void bt_str(const char *s);
 extern void bt_hex(unsigned int v);
@@ -185,6 +186,70 @@ void ng_delif_observe(void *netif)
         bt_str("\r\n");
     }
     if (idx >= 0) { ng_tab[idx].magic = 0; ng_tab[idx].nif = RT_NULL; }
+}
+
+/* ============ v304：mbox 队列哨兵（污染窗口抓现形） ============
+ * 污染链实锤（v302 现场）：RX priv 健康 → 消息进 mbox 后被越界写花
+ * （[mb!] drop msg=0x10540000 + blk 0x2020200a 模式）→ fetch 到坏消息
+ * （ethernet_input netif=0x6）→ L426。抓污染须在【进队列后、fetch 前】
+ * 的窗口：本哨兵每秒扫 tcpip mbox 的 entry 条在队消息，INPKT 校验
+ * {netif 域合法 + hwaddr_len==6（不查 ng_tab——表本身可能已被踩）}。
+ * 读撕裂防护：第一遍坏 → 150ms 后重读同槽仍坏才 dump（tcpip 可能
+ * 正在并发消费）。零路径改变（纯读+打印）。 */
+volatile void *g_mbox_cache = 0;         /* tcpip mbox 句柄（fetch 侧缓存） */
+volatile unsigned int g_mbox_hits = 0;
+static unsigned int g_mbox_armed = 1;
+
+static int mbox_msg_ok(unsigned int *mw)
+{
+    struct netif *nf;
+    if (mw[0] > 6u) return 0;                          /* type 越界 */
+    if (mw[0] != 2u) return 1;                         /* 只管 INPKT */
+    nf = (struct netif *)mw[2];
+    if ((unsigned int)(rt_uintptr_t)nf < 0x20000000u) return 0;
+    if (*((volatile unsigned char *)nf + 0x34u) != 6u) return 0;
+    return 1;
+}
+
+void mbox_sentinel_scan(void)
+{
+    unsigned int *pool, msg_size, max_msgs, i, bad_i = 0xFFFFFFFFu;
+    void *mq = (void *)g_mbox_cache;
+    if (!g_mbox_armed || !mq) return;
+    pool = (unsigned int *)((void **)mq)[2];
+    msg_size = ((unsigned short *)mq)[6];
+    max_msgs = ((unsigned short *)mq)[7];
+    if (!pool || !msg_size || !max_msgs || max_msgs > 256) return;
+    for (i = 0; i < max_msgs; i++) {
+        unsigned int *mw = (unsigned int *)((char *)pool + i * msg_size);
+        if (!mbox_msg_ok(mw)) { bad_i = i; break; }
+    }
+    if (bad_i == 0xFFFFFFFFu) return;
+    rt_thread_mdelay(150);                              /* 二次确认（读撕裂防护） */
+    {
+        unsigned int *mw = (unsigned int *)((char *)pool + bad_i * msg_size);
+        if (mbox_msg_ok(mw)) return;                   /* 已恢复=撕裂误报 */
+    }
+    g_mbox_hits++;
+    bt_str("\r\n[mbox!] CORRUPT hit=");
+    bt_num(g_mbox_hits);
+    bt_str(" slot=");
+    bt_num(bad_i);
+    bt_str(" tick=");
+    bt_num(rt_tick_get());
+    bt_str("\r\n");
+    {
+        unsigned int *mw = (unsigned int *)((char *)pool + bad_i * msg_size);
+        unsigned int k;
+        bt_str("  blk:");
+        for (k = 0; k < 4; k++) { bt_hex(mw[k]); bt_putc(' '); }
+        bt_str("\r\n  nbr:");
+        for (k = 8; k < 40; k += 4) {
+            bt_hex(*(unsigned int *)((char *)mw + k - 16)); bt_putc(' ');
+        }
+        bt_str("\r\n");
+    }
+    g_mbox_armed = 0;                                   /* 一次封嘴 */
 }
 
 /* ============ tcpip 线程入口路径校验 ============ */

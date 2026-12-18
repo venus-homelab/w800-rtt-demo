@@ -251,6 +251,7 @@ static void wdt_watch_entry(void *arg)
         taunt_scan();        /* v279："谁先坏"检测——先于 WDT 判定 */
         crit_hold_scan();    /* v282：临界区持有者取证——先于 WDT 判定 */
         netif_sentinel();    /* v295：netif 腐蚀哨兵——值变即现形 */
+        mbox_sentinel_scan();/* v304：mbox 队列哨兵——污染窗口抓现形 */
         if (g_wdt_reported) continue;
         /* v175：判据换成 ISR 置的 pending（距上次喂狗 >20s）——独立于
          * ota 线程活性（v174 教训：ota 和看守同源受害时判据失效）。 */

@@ -297,6 +297,8 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
     rt_int32_t to;
     void *dummy;
 
+    /* v304：缓存 tcpip mbox 句柄供哨兵扫（fetch 唯一调用者=tcpip 线程） */
+    if (mbox && *mbox) { extern volatile void *g_mbox_cache; g_mbox_cache = (void *)*mbox; }
     if ((mbox == RT_NULL) || (*mbox == SYS_MBOX_NULL) || !SMK_MBOX_Q_OK(*mbox)) {
         /* v120：门控失败观测（v119 遗留疑案：fetch 明细 0 = 可能全走这里空转）*/
         extern volatile unsigned int g_dbg_mask;
