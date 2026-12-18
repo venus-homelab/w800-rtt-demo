@@ -50,6 +50,7 @@ wm_drv_ops_cryp_fix.c
 eapol_hook.c
 netif_guard.c
 mbox_post_hook.c
+pbuf_guard.c
 ''')
 
 # wm_dt_hw.c 在 SDK 构建产物里（设备表生成），按路径加进来
