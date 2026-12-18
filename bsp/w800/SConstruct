@@ -54,9 +54,15 @@ print('[ver] build version = v%s' % _VER)
 EH_WRAPS = [
     'wpa_sm_set_pmk',
     'wm_netif_delif_lwip',   # v248：退役 netif 登记→fetch 端丢弃残留 INPKT
-    # v242：netif_guard/mbox_post_hook 观测层撤除（v231~v241 十轮取证完成：
-    # RX priv 无罪、INPKT 消息无罪、破坏者为「日志内容写穿」链）。文件留档
-    # git，需要时恢复。保留的净修复：bb_put 下标钳制 + mbox 墓地类型校验。
+    # v298：恢复 netif_guard/mbox_post_hook 观测层——v242 撤除时判“RX priv
+    # 无罪、INPKT 无罪”，但当时观测层【根本没编进固件】（SConscript src 里
+    # 没这两个文件、elf 无 __wrap_ethernet_input 等符号），没打印≠无罪！
+    # v297 调用链实锤 netif 正是来自 RX priv（wm_lwip_input(priv=netif)），
+    # 必须让前哨上线拿 [ng] RX-PRIV BAD / [ng] BAD in ethernet_input。
+    'ethernet_input',                 # [ng] BAD in ethernet_input 前哨
+    'etharp_input',                   # ARP 入口同验
+    'wm_wifi_drv_set_sta_rx_data_callback',  # RX 蹦床接管（priv 现形）
+    'netif_add',                      # netif 登记（ng_tab）
 ]
 for _s in EH_WRAPS:
     env['LINKFLAGS'] += ' -Wl,--wrap=' + _s

@@ -152,9 +152,9 @@ err_t __wrap_netif_add(struct netif *netif, const ip4_addr_t *ipaddr,
         bt_str(" hwlen=");
         bt_hex(b[0x34u]);
         bt_str(" mac=");
-        bt_hex(((unsigned)b[0x28] << 8) | b[0x29]);
-        bt_hex(((unsigned)b[0x2a] << 24) | ((unsigned)b[0x2b] << 16) |
-               ((unsigned)b[0x2c] << 8) | (unsigned)b[0x2d]);
+        bt_hex(((unsigned)b[0x2e] << 8) | b[0x2f]);
+        bt_hex(((unsigned)b[0x30] << 24) | ((unsigned)b[0x31] << 16) |
+               ((unsigned)b[0x32] << 8) | (unsigned)b[0x33]);
         bt_str(" r=");
         bt_hex((unsigned int)r);
         bt_str("\r\n");
@@ -162,20 +162,20 @@ err_t __wrap_netif_add(struct netif *netif, const ip4_addr_t *ipaddr,
     if (netif) {
         slot = ng_alloc(netif);
         ng_tab[slot].hwaddr_len = b[0x34u];
-        { int q; for (q = 0; q < 6; q++) ng_tab[slot].hwaddr[q] = b[0x28u + q]; }
+        { int q; for (q = 0; q < 6; q++) ng_tab[slot].hwaddr[q] = b[0x2eu + q]; }
     }
     return r;
 }
 
 /* ============ wm_netif_delif_lwip：生命周期另一半 ============ */
-int __real_wm_netif_delif_lwip(void *netif);
-int __wrap_wm_netif_delif_lwip(void *netif)
+/* v298：原 __wrap_wm_netif_delif_lwip 与 sys_arch_rtt.c 同名 wrap 双重
+ * 定义（v248 退役登记版已在链、行为不变）。改为被该 wrap 调用的观测函数。 */
+void ng_delif_observe(void *netif)
 {
     /* wm_netif_t* 的 netif 成员在第一字段（各实现相同布局，实锤：
      * wm_netif_lwip.c wm_netif_set_input_lwip 直接解 netif->netif） */
     struct netif *nif = (struct netif *)(*(void **)netif);
     int idx = ng_find(nif);
-    int r = __real_wm_netif_delif_lwip(netif);
 
     if (rt_interrupt_get_nest() == 0) {
         bt_str("[ng] del nif=");
@@ -185,7 +185,6 @@ int __wrap_wm_netif_delif_lwip(void *netif)
         bt_str("\r\n");
     }
     if (idx >= 0) { ng_tab[idx].magic = 0; ng_tab[idx].nif = RT_NULL; }
-    return r;
 }
 
 /* ============ tcpip 线程入口路径校验 ============ */
@@ -254,9 +253,27 @@ static void ng_msg_ring_dump(void)
 /* ============ tcpip 线程栈哨兵对接（实现于 sys_arch_rtt.c）============
  * 哨兵 32B 放栈底；wrap 入口 ng_stk_check(sp) 检查+采样 sp 最小余量。
  * 被冲 = tcpip 栈溢出实锤（B 路线）。 */
-extern int  ng_stk_check(unsigned int sp);
-extern void ng_stk_report(void);
-extern volatile unsigned int g_ng_stk_hit;
+/* v298 补回实现：v242 撤除观测层时只留了 extern 声明，实现丢失导致
+ * 链接 undefined。契约最简化——纯采样零路径改变：ng_stk_check 记 sp
+ * 最小值，ng_stk_report 在 BAD 现场附带打（栈哨兵原设计”栈底 32B+
+ * sp 余量“的前提是持有 tcpip TCB，现由调用方 ng_bad 自带 nif/sp 信息，
+ * 这里只做 min 采样，判定留给 [ng] BAD 主线）。 */
+volatile unsigned int g_ng_stk_min = 0xFFFFFFFFu;
+volatile unsigned int g_ng_stk_hits = 0;
+volatile unsigned int g_ng_stk_hit = 0;
+int ng_stk_check(unsigned int sp)
+{
+    if (sp < g_ng_stk_min) g_ng_stk_min = sp;
+    return 0;
+}
+void ng_stk_report(void)
+{
+    extern void bt_str(const char *s);
+    extern void bt_hex(unsigned int v);
+    bt_str("  stk_min="); bt_hex(g_ng_stk_min);
+    bt_str(" hits="); bt_hex(g_ng_stk_hits);
+    bt_str("\r\n");
+}
 
 void __real_etharp_input(struct pbuf *p, struct netif *netif);
 void __wrap_etharp_input(struct pbuf *p, struct netif *netif)

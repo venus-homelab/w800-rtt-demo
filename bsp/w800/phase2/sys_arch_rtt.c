@@ -162,6 +162,7 @@ int __wrap_wm_netif_delif_lwip(void *netif)
     struct netif *nif = (struct netif *)(*(void **)netif);  /* wm_netif_t{type,netif} */
     int r = __real_wm_netif_delif_lwip(netif);
     g_netif_retired = (void *)nif;
+    { extern void ng_delif_observe(void *netif); ng_delif_observe(netif); }  /* v298：ng 观测接线 */
     return r;
 }
 
