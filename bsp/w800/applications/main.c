@@ -378,7 +378,16 @@ void ota_cmd_exec(const char *line)
          * `wifi scan` = B 路线直驱扫描（nm sync 死等绕行） */
         extern void smoke_entry(const char *ssid, const char *pwd);
         extern void scan_probe(void);
-        if (strncmp(line, "wifi stop", 9) == 0) {
+        /* 备份入库时已按仓库规则脱敏：原为家里测试 AP 的 SSID/密码默认值。
+        真机调试时用 `wifi <ssid> <pwd>` 现场指定即可。 */
+        const char *ssid = "<test-ap-ssid>";
+        const char *pwd  = "<test-ap-password>";
+        char *p = (char *)line + 4;            /* 跳过 "wifi" */
+        while (*p == ' ') p++;
+        /* v277：stop 判断改用参数区（原 strncmp(line,"wifi stop",9) 全行
+         * 匹配，多空格/行首空格即失配，实测 guard 打印丢过一次）；
+         * 与 scan/info 同风格。stop 本体仍禁用（v276 注释见下）。 */
+        if (strncmp(p, "stop", 4) == 0) {
             /* v276：stop 禁用——今日（2026-12-18）五版实验终局：
              * ①wm_nm_stop（DISCONNECT 消息→free 配置+EXIT）真断开后
              *   重建 connect 卡死 CONNECTING 不自愈（macsw/rf 断开链残留）；
@@ -392,12 +401,6 @@ void ota_cmd_exec(const char *line)
             bt_str("\r\n[wifi] stop DISABLED: 断开链会死设备(专项二),需要断开请整机重启\r\n");
             return;
         }
-        /* 备份入库时已按仓库规则脱敏：原为家里测试 AP 的 SSID/密码默认值。
-        真机调试时用 `wifi <ssid> <pwd>` 现场指定即可。 */
-        const char *ssid = "<test-ap-ssid>";
-        const char *pwd  = "<test-ap-password>";
-        char *p = (char *)line + 4;            /* 跳过 "wifi" */
-        while (*p == ' ') p++;
         if (strncmp(p, "scan", 4) == 0) {      /* 先判 scan（p 已跳过空格） */
             bt_str("\r\n[wifi] scan_probe\r\n");
             scan_probe();
