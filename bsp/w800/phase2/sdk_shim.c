@@ -129,9 +129,40 @@ static int shim_contains(const char *hay, const char *needle)
 }
 
 volatile unsigned int g_assert_cnt = 0;
+static volatile unsigned int g_assert_fx_armed = 1;   /* v293:一次封嘴 */
 void __assert_fail(const char *file, int line, const char *func, const char *failedexpr)
 {
     g_assert_cnt++;   /* v113：断言入口计数（th 可读，无打印） */
+    /* v293：肇 thread 第一现场（一次性）——SDK/lwIP 断言走本函数（不过 RTT
+     * 的 rt_assert_hook，L426 族 dump 落空的原因）。assert 发生在肇线程
+     * 自己的上下文，suspend 前把它的 TCB/栈保存区 dump = 被踩前最后状态。
+     * ISR 语境（self=NULL）跳过。 */
+    if (g_assert_fx_armed && rt_thread_self() && rt_interrupt_get_nest() == 0) {
+        extern void bt_str(const char *s);
+        extern void bt_hex(unsigned int v);
+        extern void bt_num(unsigned int v);
+        extern void bt_putc(char c);
+        rt_thread_t self = rt_thread_self();
+        unsigned int lo = (unsigned int)(rt_uintptr_t)self->stack_addr;
+        unsigned int hi = lo + (unsigned int)self->stack_size;
+        unsigned int sp = (unsigned int)(rt_uintptr_t)self->sp;
+        int k;
+        g_assert_fx_armed = 0;
+        bt_str("\r\n[af!] thread=");
+        bt_str(self->parent.name[0] ? (const char *)self->parent.name : "<?>");
+        bt_str(" stat="); bt_num((unsigned)(self->sched_thread_ctx.stat & 0x3Fu));
+        bt_str(" sp="); bt_hex(sp);
+        bt_str(" base="); bt_hex(lo);
+        bt_str(" sz="); bt_num((unsigned)self->stack_size);
+        bt_str(" entry="); bt_hex((unsigned int)(rt_uintptr_t)self->entry);
+        bt_str("\r\n");
+        if (sp >= lo + 64u && sp <= hi) {
+            unsigned int *q = (unsigned int *)sp;
+            bt_str("[af!] ctx=");
+            for (k = 0; k < 16; k++) { bt_hex(q[k]); bt_putc(' '); }
+            bt_str("\r\n");
+        }
+    }
     /* G-18：短格式先行号——文件路径长且常被 bt 心跳交织冲断，关键判读
      * 信息（行号+函数）前置保命；线程名定位"谁断言死循环"（wpa rt=5
      * 死循环会饿死 ota rt=4，正是 G-16/17 的 connect 挂死形态）。 */
