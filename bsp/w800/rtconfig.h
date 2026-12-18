@@ -73,7 +73,7 @@
 #define RT_HOOK_USING_FUNC_PTR
 #define RT_USING_IDLE_HOOK
 #define RT_IDLE_HOOK_LIST_SIZE 4
-#define IDLE_THREAD_STACK_SIZE 512
+#define IDLE_THREAD_STACK_SIZE 1024   /* v308：tidle0 512B 濒崩实锤（rt_thread_delete/sem_free 清理深链+RTT 官方 warning），两轮现场 idle 侧 X0000 放大器 */
 #define RT_USING_TIMER_SOFT
 #define RT_TIMER_THREAD_STACK_SIZE 8192
 

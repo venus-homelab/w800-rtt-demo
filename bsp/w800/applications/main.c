@@ -186,6 +186,9 @@ static void taunt_scan(void);
 static unsigned char ns_last_hw[8];
 static unsigned char ns_last_len = 0xFF;
 static unsigned char ns_init_done = 0;
+static unsigned int ns_last_cd[2], ns_last_dh[4];   /* v308：dhcp 监控 */
+static unsigned char ns_init_done2 = 0;
+static unsigned int ns_cd_changes = 0;
 static unsigned int ns_changes = 0;
 static void netif_sentinel(void)
 {
@@ -208,6 +211,37 @@ static void netif_sentinel(void)
             }
         }
         if (k >= 128) return;   /* 没找到 MAC 模式=netif 结构异常，跳过 */
+    }
+    /* v308：扩展监控——dhcp 结构（netif->client_data[DHCP 槽] 指向的
+     * struct dhcp*）与其前 16B（state/offered_ip）值变即报。L1661
+     * (dhcp_parse_reply decode_idx 越界) 两现 + netif IP=0 现象 =
+     * dhcp 结构被踩的直接嫌疑，哨兵要覆盖它。 */
+    {
+        unsigned int cdp[2], dhp[4];
+        void *lwn = ((void **)nf)[1];
+        cdp[0] = *(unsigned int *)((char *)lwn + 0x40);  /* client_data[0].data */
+        cdp[1] = *(unsigned int *)((unsigned char *)lwn + 0x48);
+        if (cdp[0] >= 0x20000000u && cdp[0] < 0x20080000u) {
+            dhp[0] = *(unsigned int *)((char *)cdp[0] + 0);
+            dhp[1] = *(unsigned int *)((char *)cdp[0] + 4);
+            dhp[2] = *(unsigned int *)((char *)cdp[0] + 8);
+            dhp[3] = *(unsigned int *)((char *)cdp[0] + 12);
+        } else { dhp[0]=dhp[1]=dhp[2]=dhp[3]=0xDEADu; }
+        if (!ns_init_done2) {
+            ns_last_cd[0]=cdp[0]; ns_last_cd[1]=cdp[1];
+            ns_last_dh[0]=dhp[0]; ns_last_dh[1]=dhp[1]; ns_last_dh[2]=dhp[2]; ns_last_dh[3]=dhp[3];
+            ns_init_done2 = 1;
+        } else if ((cdp[0]!=ns_last_cd[0]||cdp[1]!=ns_last_cd[1]||dhp[0]!=ns_last_dh[0]||dhp[1]!=ns_last_dh[1]||dhp[2]!=ns_last_dh[2]||dhp[3]!=ns_last_dh[3]) && ns_cd_changes < 16) {
+            ns_cd_changes++;
+            bt_str("\r\n[nif!] dhcp CHANGED tick="); bt_num(rt_tick_get());
+            bt_str(" cd "); bt_hex(ns_last_cd[0]); bt_str("->"); bt_hex(cdp[0]);
+            bt_str(" dh+0 "); bt_hex(ns_last_dh[0]); bt_str("->"); bt_hex(dhp[0]);
+            bt_str(" +4 "); bt_hex(ns_last_dh[1]); bt_str("->"); bt_hex(dhp[1]);
+            bt_str(" +8 "); bt_hex(ns_last_dh[2]); bt_str("->"); bt_hex(dhp[2]);
+            bt_str("\r\n");
+        }
+        ns_last_cd[0]=cdp[0]; ns_last_cd[1]=cdp[1];
+        ns_last_dh[0]=dhp[0]; ns_last_dh[1]=dhp[1]; ns_last_dh[2]=dhp[2]; ns_last_dh[3]=dhp[3];
     }
     if (!ns_init_done) {
         for (k = 0; k < 6; k++) ns_last_hw[k] = hw[k];
