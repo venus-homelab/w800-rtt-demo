@@ -363,6 +363,7 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
         if (mw && ty > 6u) {
             extern void bt_str(const char *s);
             extern void bt_hex(unsigned int v);
+            extern void bt_putc(char c);
             g_bad_mbox_drop++;
             if ((g_bad_mbox_drop & 0x7u) == 1u) {
                 /* v249：drop 现场定性——msg 指针本身 + 块内 8 字 dump。
@@ -375,9 +376,21 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
                 bt_str(" m1="); bt_hex(mw[1]);
                 bt_str(" n="); bt_hex(g_bad_mbox_drop);
                 bt_str("\r\n  blk:");
-                for (q = -2; q < 10; q++) {
+                for (q = -4; q < 12; q++) {
                     bt_hex(mw[q]);
-                    bt_str(q == 7 ? "\r\n  +32:" : " ");
+                    bt_str(" ");
+                }
+                /* v312：ASCII 渲染——mbox 块里的文本即"犯罪现场指纹"
+                 * （v311 现场实锤：日志/断言格式串片段 "function type..."+
+                 * 空格/换行模式 = 相邻 malloc'd 文本缓冲越界淹过来）。 */
+                bt_str("\r\n  asc:");
+                {
+                    unsigned char *cp = (unsigned char *)(mw - 4);
+                    int ci;
+                    for (ci = 0; ci < 64; ci++) {
+                        unsigned char ch = cp[ci];
+                        bt_putc((ch >= 0x20 && ch < 0x7F) ? (char)ch : '.');
+                    }
                 }
                 bt_str("\r\n");
             }
