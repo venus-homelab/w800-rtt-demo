@@ -803,6 +803,49 @@ void ota_cmd_exec(const char *line)
                 bt_str("\r\n[dbg] ? (status|on|off|log|sys)\r\n");
             }
         }
+    } else if (line_is(line, "ftdump")) {
+        /* v280：ft 区射频参数双副本体检（专项二前置症的源）
+     * 分区表实锤（wm_partition_table.img 解析）：ft offset=0x0 size=0x2000
+     * （ft_0 主副本 @0x0，ft_1 运行副本 @0x1000，写时先 ft_1 后 ft_0）。
+     * 校验：magic=0xA0FFFF9F + checksum(crc32_reverse of +8B/116B)。
+     * 全 0xFF = 空；对照 ft_1 是否幸存即可判断是否可找回。 */
+        extern void *wm_drv_flash_init(char *dev_name);
+        extern int wm_drv_flash_read(void *dev, unsigned int addr, unsigned char *buf, unsigned int len);
+        void *fdev = wm_drv_flash_init("iflash");
+        unsigned char buf[0x100];
+        unsigned int k;
+        struct { unsigned int off; const char *tag; } site[4] = {
+            {0x000000u, "ft_0"}, {0x001000u, "ft_1"},
+            {0x00E000u, "ptab"}, {0x070000u, "ft@70"},
+        };
+        int si;
+        bt_str("[ft] dev="); bt_hex((unsigned int)(rt_uintptr_t)fdev); bt_str("\r\n");
+        if (!fdev) { bt_str("[ft] iflash FAIL\r\n"); }
+        else for (si = 0; si < 4; si++) {
+            unsigned int m, cs, ld;
+            unsigned int txg;
+            for (k = 0; k < 0x100; k++) buf[k] = 0;
+            if (wm_drv_flash_read(fdev, site[si].off, buf, 0x100)) {
+                bt_str("[ft] "); bt_str(site[si].tag); bt_str(" READ FAIL\r\n");
+                continue;
+            }
+            m  = (unsigned)buf[0] | ((unsigned)buf[1] << 8) | ((unsigned)buf[2] << 16) | ((unsigned)buf[3] << 24);
+            cs = (unsigned)buf[4] | ((unsigned)buf[5] << 8) | ((unsigned)buf[6] << 16) | ((unsigned)buf[7] << 24);
+            ld = (unsigned)buf[16] | ((unsigned)buf[17] << 8) | ((unsigned)buf[18] << 16) | ((unsigned)buf[19] << 24);
+            bt_str("[ft] "); bt_str(site[si].tag); bt_str(" @"); bt_hex(site[si].off);
+            bt_str(" magic="); bt_hex(m); bt_str(" csum="); bt_hex(cs);
+            if (m == 0xA0FFFF9Fu) {
+                bt_str(" MAC=");
+                for (k = 0; k < 6; k++) { bt_hex(buf[8 + k]); bt_putc(':'); }
+                bt_str(" ver/len="); bt_hex(ld);
+                txg = (unsigned)buf[32];
+                bt_str(" txg[0..3]=");
+                for (k = 0; k < 4; k++) bt_hex(buf[32 + k]);
+            } else {
+                bt_str(" (no-magic)");
+            }
+            bt_str("\r\n");
+        }
     } else if (line_is(line, "th")) {
         /* 2026-12-13 resume-wifi 新增：线程表（finsh 卡住/被抢 RX 时的替代 ps）
          * 为什么不用 finsh 的 ps：finsh RX 走 uart0_rx 轮询线程，和本线程裸读
