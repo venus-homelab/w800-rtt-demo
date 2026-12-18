@@ -873,7 +873,7 @@ void ota_cmd_exec(const char *line)
     } else {
         bt_str("\r\n[cmd] ? ");
         bt_str(line);
-        bt_str(" (cmds: ver|upd:<size>|dump <hex>|wifi|th|dbg)\r\n");
+        bt_str(" (cmds: ver|upd:<size>|dump <hex>|wifi|ftdump|th|dbg)\r\n");
     }
 }
 

@@ -74,6 +74,19 @@ TCB 全坏 → ota 被误删(CLOSE,心跳停) → idle 也被删 → delete 断�
 下一步实验：A) 硬异常入口取证（bt_mark 极简，抓异常类型+肇事 pc）；
 B) th_dump 加深到 32 字+dump TCB 原始字段；C) heap critical 区间哨兵。
 
+**v280 ft 区体检实锤（2026-12-18 下午，ftdump 命令首发）**：
+ftdump 读 flash 实锤（设备分区表=pack-fls 里的 partition_table.img）：
+- **ft_0 @0x0 magic=0x00000000（全 0 被覆盖清零）**
+- **ft_1 @0x1000 magic=0xFFFFFFFF（全 FF 从未写过的空擦态）**
+- ptab @0xE000 magic=0xA1F2F39F 有效（分区表本体没毁）
+- ft@0x70000 = app 区固件文本（老注释"ft@0x70000"在现分区表里不成立）
+⇒ **ft 区射频参数双副本全毁，本机无源可找回**。
+**重大纠偏（driver_w800.c:375 SDK 实锤）**：`u8 def_gain[...]={0xFF};
+wm_ft_get_tx_gain(def_gain); drv_cfg.tx_gain=def_gain;` —— SDK 默认就
+全 0xFF，ft 无效时保持全 FF 传给 macsw="未校准用默认增益"。**全 FF 是
+SDK 合法缺省态而非异常**，"ft 参数找回是专项二阻塞项"的旧判断证伪
+（实测全 FF 状态下连接成功多次）。专项二延迟死需另找根因，ft 路线关闭。
+
 **v279 TCB 踩踏实时巡检（"谁先坏"检测器）**（commit 9f3991e）：
 动机：死后 th 众生相显示全线程 TCB 被同一野数据覆盖（stat=4/7 非法+
 sp 指 deadbeef 未写区），无法定谁先坏。方案：wdt_watch 每秒

@@ -38,4 +38,5 @@ python3 "$SCRIPT_DIR/ota-img-check.py" "$BSP/rtthread.img" | tail -2
 cat "$BOOT" "$BSP/rtthread.img" "$PTAB" > "$BSP/rtthread.fls"
 ls -la "$BSP/rtthread.img" "$BSP/rtthread.fls"
 echo "[pack] OK → $BSP/rtthread.fls"
-echo "[pack] 烧录: python3 tools/flash-full.py $BSP/rtthread.fls   （同步后按一次 RESET）"
+echo "[pack] 烧录用: python3 tools/flash-full.py $BSP/rtthread.fls "
+echo "[pack] OTA用: python3 tools/ota-full-test.py bsp/w800/rtthread.img "
