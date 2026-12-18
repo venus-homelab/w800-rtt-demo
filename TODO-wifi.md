@@ -57,7 +57,30 @@ queue=NULL）。**保持连接或整机重启是唯一姿势。**
 **烧录纪律（血泪）：本地改 wifi_config.h AUTOSTART=1 → scons → pack-fls.sh
 → OTA。scons 只产 bin，不 pack 就是刷旧 img，v279~v282 四轮假失败皆因此。**
 
+### 2026-12-18 夜·v281 复现实锤（推进一级）
+
+autostart 复现路径实锤（MQTT broker=本机 1883 在跑）：
+连接成功 → got ip → mqtt start [m1]~[m5] 全过 → **mqtt run=1 假活**
+（遥测 up 冻结不涨 = mqttctl 卡死不 pub）+ `th tcpip_thread` 实锤：
+**tcpip stat=7(RUNNING|SUSPEND) sp in 栈内，ctx[0]=0x0800f516**
+（=rt_hw_interrupt_enable 的 jmp r15）= **tcpip 阻塞在临界区里**。
+
+⇒ taunt 盲区实锤：tcpip 的 TCB 外壳全合法（stat/sp/name），坏的是
+**临界区内的堆/链表结构**（mbox/memp 块）。"谁先坏"要从 TCB 层
+深入到**临界区持有者**层。
+
 ### 下一步实验（按优先级）
+
+0. **临界区持有者取证（新增，最高优）**：g_crit_enter_tick（v175 已在
+   wm_osal_rtt.c 维护=进 critical 的 tick）非零且**持续 >100 tick 不
+   清零** ⇒ 有线程进了 critical 没出来（全局关中断）。tick ISR 或
+   wdt_watch 里检测：非零超 1s 即打【当前线程名 + sp + ctx[0..7] +
+   已停留 tick 数】——持锁人现形即凶手现形。vm 判断：tcpip 阻塞点
+   的 0x0800f516 与 v190/L365/L753 断言族（memp/mbox/timeout 全带
+   临界区）同源，锁定 heap critical 后盯 wm_heap_patch 的 4 处
+   set_critical（malloc/free 路径）的环。
+1. "谁先坏"检测器 v279 已修白名单误报（v281: 新版 stat=INIT0/CLOSE1/
+   READY2/RUNNING3/SUSPEND4，v280 用老语义误报锁死过）。
 1. **"谁先坏"检测器（v279 已编未上线）**：wdt_watch 每秒
    rt_object_get_pointers 遍历全部线程，校验 stat 白名单 / sp∈栈区 /
    name 可打印，命中即封嘴报 name+现场。比 WDT 20s 快 20 倍，抢在死前
