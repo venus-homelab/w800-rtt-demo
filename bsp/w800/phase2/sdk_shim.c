@@ -145,13 +145,18 @@ void __assert_fail(const char *file, int line, const char *func, const char *fai
         rt_thread_t self = rt_thread_self();
         unsigned int lo = (unsigned int)(rt_uintptr_t)self->stack_addr;
         unsigned int hi = lo + (unsigned int)self->stack_size;
-        unsigned int sp = (unsigned int)(rt_uintptr_t)self->sp;
+        unsigned int sp;
         int k;
+        /* v296：真实 SP 必须内联汇编读——RTT 的 thread->sp 只在【线程被切出
+         * 时】有效（运行中的线程它是上次切出的陈旧值；v295 现场 ctx 全
+         * deadbeef=读到从未写过的早期栈区的铁证）。boot_trace v34/v35 同款。 */
+        __asm__ volatile("mov %0, sp" : "=r"(sp));
         g_assert_fx_armed = 0;
         bt_str("\r\n[af!] thread=");
         bt_str(self->parent.name[0] ? (const char *)self->parent.name : "<?>");
         bt_str(" stat="); bt_num((unsigned)(self->sched_thread_ctx.stat & 0x3Fu));
         bt_str(" sp="); bt_hex(sp);
+        bt_str(" tsp="); bt_hex((unsigned int)(rt_uintptr_t)self->sp);
         bt_str(" base="); bt_hex(lo);
         bt_str(" sz="); bt_num((unsigned)self->stack_size);
         bt_str(" entry="); bt_hex((unsigned int)(rt_uintptr_t)self->entry);
@@ -171,8 +176,12 @@ void __assert_fail(const char *file, int line, const char *func, const char *fai
                 unsigned char *lwn = (unsigned char *)((void **)nf)[1];
                 unsigned int w;
                 bt_str("[af!] netif="); bt_hex((unsigned int)(rt_uintptr_t)lwn);
+                /* v296：实测布局（用户现场反推+addr2line 验证）——
+                 * hwaddr[6]@+0x2e, hwaddr_len@+0x34(=6 健康判定位)。 */
                 bt_str(" hw=");
-                for (w = 0; w < 6; w++) bt_hex(lwn[92 + w]);  /* hwaddr 定位后改 */
+                for (w = 0; w < 6; w++) bt_hex(lwn[0x2e + w]);
+                bt_str(" hwlen=");
+                bt_hex(lwn[0x34]);
                 bt_str("\r\n");
                 for (w = 0; w < 64; w += 4) {
                     bt_hex(w); bt_str(": ");
