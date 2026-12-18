@@ -97,11 +97,31 @@ static void ng_hx4(const char *tag, unsigned int v)
 /* 失败现场：线程语境才打印（ISR 里 bt_* 会钉死 tick） */
 static void ng_bad(const char *where, struct netif *nif, void *caller)
 {
-    int idx = ng_find(nif);
+    int idx = nif ? ng_find(nif) : -1;
     volatile unsigned int *w = (volatile unsigned int *)nif;
     unsigned int v0, v1, hl;
 
     if (rt_interrupt_get_nest()) { g_ng_bad_isr++; return; }
+
+    /* v307：野 nif 防护——nif 可能是 0x6 这类野值（现场实锤），任何
+     * *nif 解引都会总线异常 → X0000（v303 拦住了进 lwIP，但 ng_bad
+     * 打印路径自己 Deref 野 nif+0x34 把系统搞崩 = 拦了还崩的真相）。
+     * 域外只打 name/caller/bad# 三要素，不解引、不 dump。 */
+    if ((unsigned int)(rt_uintptr_t)nif < 0x20000000u ||
+        (unsigned int)(rt_uintptr_t)nif >= 0x20080000u) {
+        g_ng_bad++;
+        bt_str("\r\n[ng] BAD-WILD in ");
+        bt_str(where);
+        bt_str(" nif=");
+        bt_hex((unsigned int)(rt_uintptr_t)nif);
+        bt_str(" caller=");
+        bt_hex((unsigned int)(rt_uintptr_t)caller);
+        bt_str(" bad#=");
+        bt_hex(g_ng_bad);
+        bt_str("\r\n");
+        bt_mark('W');        /* W=wild */
+        return;
+    }
 
     g_ng_bad++;
     bt_str("\r\n[ng] BAD in ");

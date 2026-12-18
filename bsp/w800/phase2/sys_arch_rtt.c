@@ -297,8 +297,26 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
     rt_int32_t to;
     void *dummy;
 
-    /* v304：缓存 tcpip mbox 句柄供哨兵扫（fetch 唯一调用者=tcpip 线程） */
-    if (mbox && *mbox) { extern volatile void *g_mbox_cache; g_mbox_cache = (void *)*mbox; }
+    /* v304：缓存 tcpip mbox 句柄供哨兵扫（fetch 唯一调用者=tcpip 线程）。
+     * v307：句柄变化时打一次偏移体检（msg_pool/msg_size/max_msgs 的偏移
+     * 是推断值，哨兵零命中必须先验证它们——盲扫比不扫更危险）。 */
+    if (mbox && *mbox) {
+        extern volatile void *g_mbox_cache;
+        void *mq = (void *)*mbox;
+        static void *last_mq = RT_NULL;
+        if (mq != last_mq) {
+            last_mq = mq;
+            {
+                extern volatile unsigned int g_dbg_mask;
+                if (g_dbg_mask & 0x10u)
+                    rt_kprintf("[mbox] cache=%p pool=%p msgsz=%u max=%u type=%u\r\n",
+                               mq, ((void **)mq)[2],
+                               ((unsigned short *)mq)[6], ((unsigned short *)mq)[7],
+                               ((struct rt_object *)mq)->type);
+            }
+        }
+        g_mbox_cache = mq;
+    }
     if ((mbox == RT_NULL) || (*mbox == SYS_MBOX_NULL) || !SMK_MBOX_Q_OK(*mbox)) {
         /* v120：门控失败观测（v119 遗留疑案：fetch 明细 0 = 可能全走这里空转）*/
         extern volatile unsigned int g_dbg_mask;
