@@ -6,46 +6,7 @@
 
 ---
 
-## 专项〇：启动自动连接 + MQTT 自启（⏸ 暂停 2026-12-18，等 ft 射频参数）
-
-**已落地（代码都在 main 分支）**：wifi_config.h 机制（__has_include 探测+
-gitignore+example+AUTOSTART 开关）；autostart 线程（标志位方案 v259：autost
-只置 g_wifi_autoreq，ota 线程代跑 smoke）；smoke 装配互斥闸（v256+15s 超时
-兜底 v260）；mqtt_app.c/ota_app.c 拆分完成（main.c 1590→1013 行）。
-
-**v268 现场未解**：删光连接触发代码（v268 删 ota_entry 代跑块+autostart
-首行 return）后刷机，boot 仍出现 `[auto] ota-thread`+连接成功——两种可能：
-① flash-full「complete」假成功（v260/v267 两次复现），设备实际还跑旧固件；
-② 烧录通道写入了但版本确认（ver）被复位循环吞掉。**明天第一步：短按
-RESET 后立即连发 ver 确认设备真实固件版本，再定刷录通道**。
-OTA 通道（ota-full-test.py）验证可靠（v264/v265 成功），flash-full 需复核。
-
-**排查方向**：① g_wifi_autoreq 被 0x10336f83 写穿者置位（专项二同源）；
-② ft 区射频参数找回（用户判断：连 AP 稳定性大概率卡在这，找回后
-autostart 门控 WIFI_CFG_AUTOSTART=1 即恢复）；③ 恢复时 git revert v268。
-
-## 专项一：OTA×WiFi 竞态（✅ v252 已修复，2026-12-18）
-
-**根因**：UART RX FIFO 仅 64B≈5.5ms 容量（115200bps），靠 ota 线程轮询
-排空；ota(rt17) 低于 macsw(rt3)/wpa(rt5)/tcpip(rt9)，WiFi 活动期被持续
-抢占 → 轮询间隔超 5.5ms → FIFO 溢出丢字节 → xmodem CRC 错/假 ACK。
-
-**修复**（main.c ota_xmodem_recv）：收包期临时提权 rt=2（高于 macsw），
-错误路径 goto 统一恢复 rt17，正常路径经 selfcopy→WDT 复位无需恢复。
-代价：OTA 的 ~90s 内 WiFi 线程饿死掉线（竞争源消失，重启自动重连）。
-
-**验证**：WiFi 已连 + tcpip 线程已 L365 死循环的最恶劣条件下，
-464KB xmodem 零 CRC 错一次过，boot reason=5(OTA) 新固件启动。
-
-**历史坑（勿重蹈）**：
-- v217 的 g_ota_rx_lock（uart0_rx 让出 FIFO）只挡了 uart0_rx 这一个
-  竞争者，挡不住 macsw/wpa/tcpip 高优线程抢占（真正主力）。
-- v219 的 upd 前置 wm_nm_stop_wifi_station 会触发 nm L257 断言杀
-  ota 线程（未连过 WiFi 时 nm queue 未初始化），已撤销。
-- 正常路径提权后【不恢复】（selfcopy 后复位）；错误路径必须恢复，
-  否则 rt2 遗留会饿死整个系统。
-
-## 专项二：lwIP 断言族根源踩踏者
+## 专项一：lwIP 断言族根源踩踏者
 
 **现状**：L253(tcpip_handle_msg)/L365(memp_free 对齐)/L426(etharp_arp表)/
 L190(sys_timeout 链)/L753(pbuf_free ref==0) 全部在 tcpip_thread，
@@ -96,14 +57,33 @@ app 镜像覆盖 ft 分区（专项三·ft tx_gain 全 0xFF 同源），射频�
 4. 若要做块哨兵：先彻底隔离 libwm_heap.a（patch 全套符号 + 排除重复
    成员），否则布局混编必炸（v250 教训）。
 
+## 专项二：OTA×WiFi 竞态（✅ v252 已修复，2026-12-18）
+
+**根因**：UART RX FIFO 仅 64B≈5.5ms 容量（115200bps），靠 ota 线程轮询
+排空；ota(rt17) 低于 macsw(rt3)/wpa(rt5)/tcpip(rt9)，WiFi 活动期被持续
+抢占 → 轮询间隔超 5.5ms → FIFO 溢出丢字节 → xmodem CRC 错/假 ACK。
+
+**修复**（main.c ota_xmodem_recv）：收包期临时提权 rt=2（高于 macsw），
+错误路径 goto 统一恢复 rt17，正常路径经 selfcopy→WDT 复位无需恢复。
+代价：OTA 的 ~90s 内 WiFi 线程饿死掉线（竞争源消失，重启自动重连）。
+
+**验证**：WiFi 已连 + tcpip 线程已 L365 死循环的最恶劣条件下，
+464KB xmodem 零 CRC 错一次过，boot reason=5(OTA) 新固件启动。
+
+**历史坑（勿重蹈）**：
+- v217 的 g_ota_rx_lock（uart0_rx 让出 FIFO）只挡了 uart0_rx 这一个
+  竞争者，挡不住 macsw/wpa/tcpip 高优线程抢占（真正主力）。
+- v219 的 upd 前置 wm_nm_stop_wifi_station 会触发 nm L257 断言杀
+  ota 线程（未连过 WiFi 时 nm queue 未初始化），已撤销。
+- 正常路径提权后【不恢复】（selfcopy 后复位）；错误路径必须恢复，
+  否则 rt2 遗留会饿死整个系统。
+
 ## 专项三：杂项遗留（低优先级）
 
 1. **ft 区 tx_gain 全 0xFF**：app 镜像覆盖 ft 分区（0x70000），近距离无感；
    远距离/功率敏感场景第一站查这里（可 wrap `wm_ft_get_tx_gain` 填默认值）。
-2. **blob PMK 管道正统修复**（可选）：`--wrap wpa_sm_set_pmk` 已稳，正统修法
-   是查 blob 内 upd_psk 写的 wpa_ssid 实例与 set_suites 读的是否同一个。
-3. **HA 残留实体**：v25 时代的 "Neptune OTA update" 按钮（neptune/cmd/ota）
-   在新固件无后端，建议用户在 HA 里删除/禁用。
-4. **mqtt stop 后立即 init 静态结构 = 调度链覆盖**（rt_thread_delete L618
+2. **mqtt stop 后立即 init 静态结构 = 调度链覆盖**（rt_thread_delete L618
    断言风暴）：stop 路径需等线程死透再允许 start（或重启）。目前规避：
    mqtt stop 后不要立即重新 start。
+3. **blob PMK 管道正统修复**（可选）：`--wrap wpa_sm_set_pmk` 已稳，正统修法
+   是查 blob 内 upd_psk 写的 wpa_ssid 实例与 set_suites 读的是否同一个。

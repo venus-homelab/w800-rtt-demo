@@ -14,7 +14,8 @@ BSP=$(cd "$SCRIPT_DIR/../bsp/w800" && pwd)
 SDK=${WM_IOT_SDK:-$HOME/homelab/tmp/wm_iot_sdk}
 EX=${WM_SDK_EXAMPLE:-$SDK/examples/network/mqtt/temp_node/build}
 
-VER="${1:-$(git -C "$SCRIPT_DIR/.." rev-parse --short HEAD 2>/dev/null || echo dev)-$(git -C "$SCRIPT_DIR/.." branch --show-current 2>/dev/null || echo x)}"
+#VER="${1:-$(git -C "$SCRIPT_DIR/.." rev-parse --short HEAD 2>/dev/null || echo dev)-$(git -C "$SCRIPT_DIR/.." branch --show-current 2>/dev/null || echo x)}"
+VER=$(cat VERSION)
 
 BOOT="$EX/bootloader/bootloader.img"
 PTAB="$EX/partition_table/partition_table.img"

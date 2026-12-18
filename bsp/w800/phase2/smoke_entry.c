@@ -311,6 +311,14 @@ static unsigned char conn_stack[8192];
 int conn_thread_spawn(void *cfg)
 {
     extern void bt_mark(char c);
+    /* v269：防双重 init——conn_th 是静态对象，上次线程未走到 CLOSE 就
+     * 重新 rt_thread_init 会让调度链表双重插入（腐化）。只有 INIT(0,
+     * 含 .bss 初值)和 CLOSE(4, 已退出已 detach)两种状态允许重新 init。 */
+    if (conn_th.sched_thread_ctx.stat != RT_THREAD_INIT &&
+        conn_th.sched_thread_ctx.stat != RT_THREAD_CLOSE) {
+        bt_mark('W');
+        return -2;
+    }
     rt_err_t e = rt_thread_init(&conn_th, "conn", conn_thread_entry, cfg,
                                 conn_stack, sizeof(conn_stack), 15, 10);
     bt_mark('1');
@@ -690,24 +698,78 @@ void smoke_entry(const char *ssid, const char *pwd)
      * 门闩 n==0 防重复 spawn。 */
 
     if (assembled) {
-        /* 已装配过：只发连接请求（重复 init 大多防重入，但没必要再走） */
+        /* v269（2026-12-18 第二次连接必失败破案）：本分支原样裸调
+         * wm_nm_start_wifi_station——同步阻塞调用跑在 ota 线程（命令解释
+         * 器）里。G-45 实锤（写在装配分支注释里）：连接其实成功，但调用
+         * 方线程永埋在 nm 回复 sem 上 → g_hb_ota 心跳停 → 本分支又没设
+         * g_ota_busy=1（无 WDT 免检）→ wdt_watch 30s 咬 → 复位。
+         * 表现即用户实测：第一次连接成功，wifi stop 后第二次连接必失败、
+         * 多试几次设备崩进静默（复位循环叠 X 风暴）。
+         * 修复：对齐 G-46 已验证路径——spawn conn 专用线程，ota 立即返回。
+         * pprobe 脚手架（G-3 时代传参取证）一并拆除。 */
         BOOTLOG("[wifi] already assembled(assembled=%d @%p), connect %s\n",
                    assembled, (void *)&assembled, ssid);
         {
-            /* 参数闭环探针（排查 wpa task_arg 读取垃圾） */
-            rt_thread_t pt = rt_thread_create("pprobe", param_probe_entry,
-                                              (void *)0xDEADBEEFu, 1024, 20, 10);
-            if (pt) { rt_thread_startup(pt); rt_thread_mdelay(100); }
-            else BOOTLOG("[pprobe] create fail\n");
+            /* v163 幂等检查补齐：本分支原来跳过了「已连接同 SSID → skip」
+             * （该检查在装配路径里），未 stop 直接重发 wifi 命令会与 nm
+             * 状态机冲突（v163 教训）。 */
+            int st_now = wm_nm_get_wifi_station_state();
+            if (st_now == 2 || st_now == 4) {
+                wm_wifi_config_t cur;
+                int same = 0;
+                rt_memset(&cur, 0, sizeof(cur));
+                if (wm_wifi_get_config(WM_WIFI_IF_STA, &cur) == 0) {
+                    unsigned int i;
+                    for (i = 0; i < 32; i++) {
+                        if (cur.sta.ssid[i] != (unsigned char)ssid[i]) break;
+                        if (!ssid[i]) { same = 1; break; }
+                    }
+                }
+                if (same) {
+                    smk_p("[smk] 0 already connected (state=%d) same ssid -> skip\n", st_now);
+                    {
+                        extern volatile unsigned char g_hb_ota;
+                        g_hb_ota = 1;
+                    }
+                    g_smk_assembling = 0;
+                    return;
+                }
+                smk_p("[smk] 0 connected(state=%d) diff ssid -> disconnect first\n", st_now);
+                {
+                    extern int wm_wifi_disconnect(void);
+                    int w;
+                    wm_wifi_disconnect();
+                    for (w = 0; w < 50; w++) {
+                        int s2 = wm_nm_get_wifi_station_state();
+                        if (s2 != 2 && s2 != 4) break;
+                        rt_thread_mdelay(100);
+                    }
+                }
+            }
         }
         {
-            /* v111：这里也补 v85 的空密码→NULL 转换（v85 只修了 conn 线程
-             * 分支，此分支漏了——"wifi SSIDA " 尾空格 → pwd="" → 官方
-             * param_is_valid 拒绝 → ret=-3 config error） */
-            struct { const char *ssid; const char *pwd; } cfg =
-                { ssid, (pwd[0] ? pwd : RT_NULL) };
-            int ret = wm_nm_start_wifi_station(&cfg);
-            BOOTLOG("[wifi] start ret=%d state=%d\n", ret, wm_nm_get_wifi_station_state());
+            struct conn_cfg { char ssid[33]; char pwd[65]; };
+            static struct conn_cfg cc2;   /* 静态：线程存活期内有效 */
+            int ci;
+            for (ci = 0; ci < 32 && ssid[ci]; ci++) cc2.ssid[ci] = ssid[ci];
+            cc2.ssid[ci] = 0;
+            for (ci = 0; ci < 64 && pwd[ci]; ci++) cc2.pwd[ci] = pwd[ci];
+            cc2.pwd[ci] = 0;
+            {
+                extern volatile unsigned char g_ota_busy;
+                extern unsigned int g_conn_t0;
+                g_ota_busy = 1;              /* WDT 免检窗口（对齐装配路径） */
+                g_conn_t0 = rt_tick_get();
+            }
+            {
+                extern int conn_thread_spawn(void *cfg);
+                extern void bt_mark(char c);
+                int cr;
+                bt_mark('C');
+                cr = conn_thread_spawn(&cc2);
+                bt_mark('c');
+                smk_p("[smk]    conn thread spawn ret=%d\n", cr);
+            }
         }
         g_smk_assembling = 0;
         return;
