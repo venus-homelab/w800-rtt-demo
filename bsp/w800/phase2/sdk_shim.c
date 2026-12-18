@@ -162,6 +162,25 @@ void __assert_fail(const char *file, int line, const char *func, const char *fai
             for (k = 0; k < 16; k++) { bt_hex(q[k]); bt_putc(' '); }
             bt_str("\r\n");
         }
+        /* v294：顺路 dump netif（L426 断言= netif->hwaddr_len != 6，字段
+         * 就在 lwip netif 结构里；hwaddr(MAC) 之后 6B 即 hwaddr_len） */
+        {
+            extern void *wm_netif_get_netif(int type);
+            void *nf = wm_netif_get_netif(0);
+            if (nf) {
+                unsigned char *lwn = (unsigned char *)((void **)nf)[1];
+                unsigned int w;
+                bt_str("[af!] netif="); bt_hex((unsigned int)(rt_uintptr_t)lwn);
+                bt_str(" hw=");
+                for (w = 0; w < 6; w++) bt_hex(lwn[92 + w]);  /* hwaddr 定位后改 */
+                bt_str("\r\n");
+                for (w = 0; w < 64; w += 4) {
+                    bt_hex(w); bt_str(": ");
+                    { unsigned int v = *(unsigned int *)(lwn + w); bt_hex(v); }
+                    bt_str("\r\n");
+                }
+            }
+        }
     }
     /* G-18：短格式先行号——文件路径长且常被 bt 心跳交织冲断，关键判读
      * 信息（行号+函数）前置保命；线程名定位"谁断言死循环"（wpa rt=5

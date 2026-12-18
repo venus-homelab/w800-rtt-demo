@@ -860,6 +860,27 @@ void ota_cmd_exec(const char *line)
                 bt_str("\r\n[dbg] ? (status|on|off|log|sys)\r\n");
             }
         }
+    } else if (line_is(line, "netifdump")) {
+        /* v294：L426 锁定工具——断言语义实锤 netif->hwaddr_len != 6（netif
+         * 字段被踩）。拿 wm_netif_get_netif(0)+wrap[1]=lwip netif*，dump 前
+         * 160B 找 hwaddr(MAC) 与紧随其后的 hwaddr_len 字节。 */
+        extern void *wm_netif_get_netif(int type);
+        void *nf = wm_netif_get_netif(0);
+        unsigned char *lwn;
+        unsigned int k;
+        bt_str("[nif] wrap="); bt_hex((unsigned int)(rt_uintptr_t)nf);
+        if (!nf) { bt_str(" NULL\r\n"); }
+        else {
+            lwn = (unsigned char *)((void **)nf)[1];
+            bt_str(" lwn="); bt_hex((unsigned int)(rt_uintptr_t)lwn);
+            bt_str("\r\n");
+            for (k = 0; k < 160; k += 16) {
+                int j;
+                bt_hex(k); bt_str(": ");
+                for (j = 0; j < 16; j++) bt_hex(lwn[k + j]);
+                bt_str("\r\n");
+            }
+        }
     } else if (line_is(line, "ftdump")) {
         /* v280：ft 区射频参数双副本体检（专项二前置症的源）
      * 分区表实锤（wm_partition_table.img 解析）：ft offset=0x0 size=0x2000
