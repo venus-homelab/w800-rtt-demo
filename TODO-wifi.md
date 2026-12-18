@@ -62,6 +62,18 @@ known 列表旧名 mqttp/mqttc 已修为 mqttctl/conn（(none) 纯误导）。
 延迟死）。**HA 无反应排查入口：先 mosquitto_sub w800/state 看遥测是否
 刷新（up 值变化），不刷=设备延迟死中，复位即恢复**。
 
+**2026-12-18 深夜·0x0800f516 解读（下一步实验锚点）**：反汇编实锤
+0x0800f516 = rt_hw_interrupt_enable 的 jmp r15（函数共 2 条指令）。
+现场所有线程 ctx[0..15] 完全相同（0x0800f516/0x08000340/0x20014448/...
+= pc+异常psr位形+调度链表指针）且 stat=7/4 非法组合 ⇒ **不是各自挂起
+现场，是同一份硬异常帧+TCB 统一被踩**。因果链：某临界区栈被踩 →
+enable 恢复出坏 r15 → jmp r15 跳飞 → 硬异常(pc=0x0800f516) → 调度/
+TCB 全坏 → ota 被误删(CLOSE,心跳停) → idle 也被删 → delete 断言风暴。
+**头号嫌疑调用点：wm_heap_patch.c 的 4 处 set_critical（heap 临界区，
+高频）——rt_exit_critical 正是 enable 的调用者**。
+下一步实验：A) 硬异常入口取证（bt_mark 极简，抓异常类型+肇事 pc）；
+B) th_dump 加深到 32 字+dump TCB 原始字段；C) heap critical 区间哨兵。
+
 **v249~v251 补充（同夜）**：
 - [mb!] drop 实锤：tcpip mbox 里出现 type=0x7f8/2040（合法 0..6）+
   m1=0x735b03d（非堆非代码的数据碎片）= 消息块被写花实锤。
