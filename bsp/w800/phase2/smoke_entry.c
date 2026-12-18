@@ -260,7 +260,9 @@ static void conn_thread_entry(void *param)
                            h[1], h[3], h[4]);
             }
         }
-        smk_led_blink(3);
+        /* v274：blink(3) 撤除——8.1s CORET 忙等（rt15 不让出）占住
+         * conn_th 静态对象，用户此刻再发连接命令的 spawn 会被 CLOSE
+         * 检查拒掉（-2），第二次连接静默不发起（R1/R2 实测）。 */
     }
     if (0)
     {
@@ -765,8 +767,15 @@ void smoke_entry(const char *ssid, const char *pwd)
                 extern int conn_thread_spawn(void *cfg);
                 extern void bt_mark(char c);
                 int cr;
+                int retry;
                 bt_mark('C');
                 cr = conn_thread_spawn(&cc2);
+                /* v274：-2=上一世 conn 未退完（观测窗/收尾中）——等它退出
+                 * 重试（500ms×10）；其他失败值不重试。 */
+                for (retry = 0; cr == -2 && retry < 10; retry++) {
+                    rt_thread_mdelay(500);
+                    cr = conn_thread_spawn(&cc2);
+                }
                 bt_mark('c');
                 smk_p("[smk]    conn thread spawn ret=%d\n", cr);
             }

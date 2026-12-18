@@ -393,8 +393,16 @@ void ota_cmd_exec(const char *line)
             extern int wm_nm_get_wifi_station_state(void);
             int st = wm_nm_get_wifi_station_state();
             int rs = wm_nm_stop_wifi_station();
+            /* v274：再加 wm_wifi_deinit——实测 EXIT 态重建路径的 connect
+             * 卡死 CONNECTING 2min 不自愈（断开-deinit 链残留的 macsw/rf
+             * 状态，调用层绕不过）。stop 时主动拆 wifi 层（官方 API：
+             * wpa_deinit+wifi_is_inited=0），下次连接 START_CONNECT 里
+             * wm_wifi_init 检测门闲重开=完整重建，对齐开机已验证路径。 */
+            extern int wm_wifi_deinit(void);
+            int rd = wm_wifi_deinit();
             bt_str("[wifi] stop st="); bt_num((unsigned)st);
-            bt_str(" ret="); bt_num((unsigned)(rs < 0 ? -rs : rs)); bt_str("\r\n");
+            bt_str(" ret="); bt_num((unsigned)(rs < 0 ? -rs : rs));
+            bt_str(" deinit="); bt_num((unsigned)(rd < 0 ? -rd : rd)); bt_str("\r\n");
             return;
         }
         /* 备份入库时已按仓库规则脱敏：原为家里测试 AP 的 SSID/密码默认值。
