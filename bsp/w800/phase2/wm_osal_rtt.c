@@ -139,6 +139,17 @@ static rt_err_t smk_overflow_hook(struct rt_thread *thread)
     bt_hex((unsigned int)(rt_uintptr_t)thread->stack_addr);
     bt_str(" size=");
     bt_num((unsigned int)thread->stack_size);
+    /* v315：野 TCB 邻居 dump——name/addr/size=0/空 = TCB 本身被踩花
+     * （v314 现场 th=0x2000fcbc 全 0，连 th 都认不出=污染到调度器对象层），
+     * 前后 32B 判断腐化模式与扩展范围（比对 mbox 区 0x6c620020 指纹）。 */
+    {
+        unsigned int base = (unsigned int)(rt_uintptr_t)thread;
+        unsigned int *q = (unsigned int *)(base & ~3u);
+        int k;
+        bt_str("\r\n[sof] nbr:");
+        for (k = -8; k < 16; k++) { bt_hex(q[k]); bt_putc(' '); }
+        bt_str("\r\n");
+    }
     return RT_EOK;   /* 已处理：系统继续 */
 }
 
