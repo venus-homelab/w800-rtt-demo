@@ -406,9 +406,9 @@ volatile unsigned char g_wifi_autoreq = 0;
 static void autostart_entry(void *arg)
 {
     (void)arg;
-    /* v267：入口直接 return——复位循环实锤期彻底断开自动连接链路。
-     * 恢复时删除本行（WIFI_CFG_AUTOSTART 门控 + g_wifi_autoreq 机制保留）。 */
-    return;
+    /* v276：return 撤除——断开重连已定性（stop 禁用，单次连接保持是
+     * 安全姿势），自动连接恢复。WIFI_CFG_AUTOSTART 门控（wifi_config.h）
+     * 决定本线程是否被创建（未定义/0 时 autostart_init 不建线程）。 */
     rt_thread_mdelay(8000);
     {
         int st = wm_nm_get_wifi_station_state();
