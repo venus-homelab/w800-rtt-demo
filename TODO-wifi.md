@@ -101,6 +101,17 @@ flash-full 全片连续可靠（v292/v294/v295 三连）；**"device disconnecte
 SerialException 的真面目=目标死机→CH343 USB 重连**（不是端口被占，
 过去 5 次误判）。OTA 仍需 RESET 后静置窗（半假活态传必断）。
 
+### 2026-12-19·v302 旧固件第二现场（v305 复现后对照用）
+**mqttctl stack overflow 实锤**（[E/kernel.sched]）= 分断言族总根源判据
+（m8+遥测JSON 深路径踩堆）→ v305 修（8K→16K）。
+**L1661 dhcp_parse_reply 新路径**（旧固件 v302 现场）：
+ethernet_input→ip4_frag→ip4_input→udp_input→dhcp_parse_reply，
+LWIP_ASSERT("check decode_idx" dhcp.c:1661) = dhcp 结构 option 索引越界；
+同场 netif IP 字段全 0（连接协商态 or 被清）+ mbox 野值 **msg=0x10540000
+第二次同值**（固定野常量，二进制内搜不到=不是代码常量）+[ng] netif=6。
+**判别（v305 刷后）**：16K 修完 L1661/dhcp 也消失 ⇒ 全族同根（堆踩）；
+仍现 ⇒ 第二踩踏源（DHCP/UDP 路径）需单独挖。
+
 ### 2026-12-18 深夜·调用链实锤 + L426 机制定案（v297 af! 深 dump）
 
 **320B 深 dump 首次拿到完整调用链**（addr2line 全解，栈新→旧）：
