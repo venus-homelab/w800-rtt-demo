@@ -74,6 +74,16 @@ TCB 全坏 → ota 被误删(CLOSE,心跳停) → idle 也被删 → delete 断�
 下一步实验：A) 硬异常入口取证（bt_mark 极简，抓异常类型+肇事 pc）；
 B) th_dump 加深到 32 字+dump TCB 原始字段；C) heap critical 区间哨兵。
 
+**v279 TCB 踩踏实时巡检（"谁先坏"检测器）**（commit 9f3991e）：
+动机：死后 th 众生相显示全线程 TCB 被同一野数据覆盖（stat=4/7 非法+
+sp 指 deadbeef 未写区），无法定谁先坏。方案：wdt_watch 每秒
+rt_object_get_pointers(RT_Object_Class_Thread) 遍历全部线程，校验
+①stat 白名单 ②sp∈[stack_addr,stack_addr+size-64] ③name 可打印，
+命中即封嘴（armed=0 防风暴）+ 打 name/stat/sp/base/sz/tcb + th_dump_all。
+采的坑：vendor 新版 RT-Thread 中 thread name 在 parent 里（t->parent.
+name），rt_object_get_pointers 只返回基类 rt_object_t 需强转。
+当前状态：已 OTA 刷 v279，30min 观察期（/tmp/w800_taunt_live.log）。
+
 **v249~v251 补充（同夜）**：
 - [mb!] drop 实锤：tcpip mbox 里出现 type=0x7f8/2040（合法 0..6）+
   m1=0x735b03d（非堆非代码的数据碎片）= 消息块被写花实锤。
