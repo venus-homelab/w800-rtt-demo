@@ -74,6 +74,33 @@ v281 的 bin（464368B）OTA 是成功的。嫌疑：①v282 boot 即挂→BootR
 回退；②img 体积/头新阈值。下次实验：减法（crit_hold_scan 摘掉调用单独
 编）验证是否运行时副作用；**注意全程用 OTA 通道+RESET 后等 60s 再传**。
 
+### 2026-12-18 深夜·双死法实锤（v293~v295，本轮最高价值）
+
+**v293 破案**：SDK/lwIP 的 assert 走 `__assert_fail`（sdk_shim.c 自实现），
+**不过 RTT 的 rt_assert_hook**——v283 把 af! 加在 wm_osal_rtt 的 hook 里，
+lwIP 族断言根本不过它，三次落空。af! 移至 __assert_fail（suspend 前）。
+
+**L426 断言语义实锤**（SDK 源码 etharp.c）：
+`LWIP_ASSERT("netif->hwaddr_len == ETH_HWADDR_LEN", netif->hwaddr_len == ETH_HWADDR_LEN)`
+= **netif 结构体的 hwaddr_len 字段被踩成非 6**（非 lwIP bug，是内存踩踏）。
+
+**af! 第一现场（v293 抓到一次）**：thread=tcpip stat=3(RUNNING)
+sp=0x20193d0（栈内合法）、ctx q[4]=0x6 与"hwaddr_len 应为 6"对照。
+
+**第二条死法（v295 抓到）**：X 0000 硬异常，PC=0x08200000（flash 空区）
+= 野函数指针跳飞（某结构函数指针字段被踩）。同发生在 got ip 后
+1~2 分钟内。**两条死法（L426 suspend / X 0000 野跳）同源：连接成功后
+rx 路径把 netif/堆/函数指针写花**。
+
+**netifdump 现场**：`wm_netif_get_netif(0)` 多次返回 NULL —— netif 结构
+已毁 or 该 API 路径在本移植不稳；netif 哨兵（v295）因 NULL 直接失明，
+**哨兵需改"内存扫描找 02:42:57 MAC 模式"路线**（下一轮）。
+
+**烧录链路已全通（重要）**：fuser -k /dev/ttyUSB0 清端口（野采集器）+
+flash-full 全片连续可靠（v292/v294/v295 三连）；**"device disconnected"
+SerialException 的真面目=目标死机→CH343 USB 重连**（不是端口被占，
+过去 5 次误判）。OTA 仍需 RESET 后静置窗（半假活态传必断）。
+
 ### 2026-12-18 夜·v281 复现实锤（推进一级）
 
 autostart 复现路径实锤（MQTT broker=本机 1883 在跑）：
