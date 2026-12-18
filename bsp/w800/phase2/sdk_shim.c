@@ -161,7 +161,20 @@ void __assert_fail(const char *file, int line, const char *func, const char *fai
         bt_str(" sz="); bt_num((unsigned)self->stack_size);
         bt_str(" entry="); bt_hex((unsigned int)(rt_uintptr_t)self->entry);
         bt_str("\r\n");
-        if (sp >= lo + 64u && sp <= hi) {
+        /* v297：加深到 320B（20 槽）——16 字（64B）只覆盖 __assert_fail
+         * 局部帧，etharp_update_arp_entry/input_fn 两个帧在更上方。elf 域
+         * 定界：.text=0x0800f400~0x08067f10（其外皆 rodata，q[2..5] 那批
+         * 0x0807xxxx 是常量指针非返回地址；nm 实锤）。
+         * 真正的调用链返回地址在 +64~+320 帧区,扫全后 addr2line 逐个解。 */
+        if (sp >= lo + 320u && sp <= hi) {
+            unsigned int *q = (unsigned int *)sp;
+            int row;
+            for (row = 0; row < 20; row++) {
+                bt_str("[af!] +"); bt_num(row * 16); bt_str(": ");
+                for (k = 0; k < 4; k++) { bt_hex(q[row * 4 + k]); bt_putc(' '); }
+                bt_str("\r\n");
+            }
+        } else if (sp >= lo + 64u && sp <= hi) {
             unsigned int *q = (unsigned int *)sp;
             bt_str("[af!] ctx=");
             for (k = 0; k < 16; k++) { bt_hex(q[k]); bt_putc(' '); }
