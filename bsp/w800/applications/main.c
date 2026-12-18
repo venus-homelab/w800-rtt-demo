@@ -1085,25 +1085,11 @@ static void ota_entry(void *param)
     g_ota_tcb = rt_thread_self();       /* v174：看守用 */
     while (1) {
         g_ota_loop_tick = rt_tick_get();   /* v174：每轮刷心跳节拍 */
-#if WIFI_CFG_PRESENT
-        /* v276：恢复 autostart 代跑（v268 断链的反向操作）。2026-12-18
-         * 断开重连已定性（stop 禁用，保持连接是唯一安全姿势），单次
-         * 自动连接恢复启用；连接成功后 14s 延迟死风险属专项二照旧观察。
-         * smoke 在【本线程语境】是 v231~v252 全程验证过的路径；
-         * autost(rt18) 语境下装配不推进（v255~v257 三连）。
-         * 装配阻塞 2-3s 后 conn 线程接管连接，本循环继续收命令。 */
-        {
-            extern volatile unsigned char g_wifi_autoreq;
-            extern void smoke_entry(const char *ssid, const char *pwd);
-            if (g_wifi_autoreq) {
-                g_wifi_autoreq = 0;
-                bt_str("\r\n[auto] ota-thread connecting ");
-                bt_str(WIFI_CFG_SSID);
-                bt_str("\r\n");
-                smoke_entry(WIFI_CFG_SSID, WIFI_CFG_PWD);
-            }
-        }
-#endif
+        /* v284：autostart 代跑块已移出 ota 线程（2026-12-18 晚用户指出架构
+         * 坏味：ota 线程同步 smoke_entry 阻塞 2-3s 与 xmodem 收包互踩，正是
+         * 专项二 v252 修过的竞态从同线程内部复发的口子）。连接请求改由
+         * mqtt_app.c autost 线程 spawn conn 专属线程执行（conn_thread_spawn，
+         * 静态栈防 heap 竞争+stat 防重入）。ota 线程回归纯命令/OTA。 */
         /* v167c：整循环重写（v167/v167b 踩坑记录）：
          *  ①空闲轮询 10ms → 1ms：W800 RX FIFO 仅 16 字节，10ms 节拍下主机
          *    突发写入在第一次轮询前就溢出丢尾字节（含换行）⇒ 命令不执行；

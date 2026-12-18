@@ -403,18 +403,35 @@ static volatile unsigned char g_autostart_done = 0;
  * smoke 装配流在 autost(rt18) 语境下 wifi_init 不推进/栈/并发三连坑），
  * 改置标志由 ota 线程代跑（ota 语境的 smoke 是 v231~v252 全程验证过的）。 */
 volatile unsigned char g_wifi_autoreq = 0;
+/* v284：conn 线程 cfg（ssid/pwd 定长数组，conn_thread_spawn 契约） */
+static struct { char ssid[33]; char pwd[65]; } autost_cfg;
 static void autostart_entry(void *arg)
 {
     (void)arg;
     /* v276：return 撤除——断开重连已定性（stop 禁用，单次连接保持是
      * 安全姿势），自动连接恢复。WIFI_CFG_AUTOSTART 门控（wifi_config.h）
-     * 决定本线程是否被创建（未定义/0 时 autostart_init 不建线程）。 */
+     * 决定本线程是否被创建（未定义/0 时 autostart_init 不建线程）。
+     * v284：连接不再由 ota 线程代跑（架构坏味见 main.c）——autost 只
+     * spawn conn 专属线程，装配在 conn 语境跑（v255~v257 的 autost 语境
+     * 坑绕开：autost 自己只 spawn 不装配）。 */
     rt_thread_mdelay(8000);
     {
         int st = wm_nm_get_wifi_station_state();
         if (st != 2 && st != 4) {
-            g_wifi_autoreq = 1;   /* ota 线程代跑连接 */
-            bt_str("\r\n[auto] connect requested (ota-thread)\r\n");
+            unsigned i;
+            for (i = 0; i + 1 < sizeof(autost_cfg.ssid) && WIFI_CFG_SSID[i]; i++)
+                autost_cfg.ssid[i] = WIFI_CFG_SSID[i];
+            autost_cfg.ssid[i] = 0;
+            for (i = 0; i + 1 < sizeof(autost_cfg.pwd) && WIFI_CFG_PWD[i]; i++)
+                autost_cfg.pwd[i] = WIFI_CFG_PWD[i];
+            autost_cfg.pwd[i] = 0;
+            {
+                extern int conn_thread_spawn(void *cfg);
+                int cr = conn_thread_spawn(&autost_cfg);
+                bt_str("\r\n[auto] conn spawn ret=");
+                bt_num(cr);
+                bt_str("\r\n");
+            }
         }
     }
     for (int i = 0; i < 60; i++) {
@@ -437,6 +454,11 @@ static void autostart_entry(void *arg)
 }
 static int autostart_init(void)
 {
+#if !defined(WIFI_CFG_AUTOSTART) || !WIFI_CFG_AUTOSTART
+    /* v284：真门控生效——AUTOSTART=0 时线程都不创建（老逻辑只查文件
+     * 存在性 PRESENT，AUTOSTART 是死宏，用户改 0 无效的坑就此修复）。 */
+    return 0;
+#endif
     /* v261：栈 16384→4096——v257 的 16K 是为「autost 自己跑 smoke 装配」
      * 加的；v259 改标志位方案后 autost 只置标志+轮询+mqtt 启动（浅调用），
      * 16K 反而挤爆主堆（tcpip24K+wpa24K+autost16K+4×8K+misc>103KB）→
