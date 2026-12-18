@@ -372,6 +372,20 @@ static void mqtt_thread_entry(void *arg)
         }
     }
     { unsigned char disc[2] = {0xE0, 0x00}; send(fd, disc, 2, 0); }
+    /* v302：L315("recv_tcp: recv for wrong pcb!" api_msg.c:315) 修复——
+     * 机制定案：close 后 pcb 走 TIME_WAIT 仍留 tcp 链表，迟到 TCP 数据
+     * （broker in-flight/重传）匹配上它 → 调 recv_tcp(arg=conn旧指针)，
+     * conn 块此时已被复用 → conn->pcb.tcp != pcb → 断言死。
+     * 修法：SO_LINGER on/0 = RST 风格立即关闭（pcb 即刻释放不进
+     * TIME_WAIT）+ 200ms drain 让已排队 in-flight 消费完（v301 调用链
+     * 实锤：netif/priv 全健康，坏的在 pcb/conn 生命周期）。 */
+    {
+        extern int setsockopt(int, int, int, const void *, unsigned int);
+        struct { int l_onoff; int l_linger; } lg;
+        lg.l_onoff = 1; lg.l_linger = 0;         /* RST，无 TIME_WAIT */
+        setsockopt(fd, 0xFFFF /*SOL_SOCKET*/, 0x0080 /*SO_LINGER*/, &lg, sizeof(lg));
+        rt_thread_mdelay(200);                    /* 排空 in-flight */
+    }
     close(fd);
     g_mqtt_run = 0;
     bt_str("[mqtt] offline\r\n");
