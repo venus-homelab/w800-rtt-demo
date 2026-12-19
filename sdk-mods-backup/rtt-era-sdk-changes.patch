@@ -1,0 +1,1473 @@
+diff --git a/components/freertos/port/w80x/cpu_task_sw.S b/components/freertos/port/w80x/cpu_task_sw.S
+index e9bf528..5de013f 100644
+--- a/components/freertos/port/w80x/cpu_task_sw.S
++++ b/components/freertos/port/w80x/cpu_task_sw.S
+@@ -119,11 +119,12 @@ vPortStartTask:
+ 
+ /********************************************************************
+  * Functions: tspend_handler
+- *
++ * (temp_rtt 劫持实验版: 改名让位给 RT-Thread Nano 的强符号 tspend_handler，
++ *  FreeRTOS 调度器在 wm_start 劫持后不会启动，此 handler 不再被向量)
+  ********************************************************************/
+-.global tspend_handler
+-.type   tspend_handler, %function
+-tspend_handler:
++.global freertos_tspend_handler_unused
++.type   freertos_tspend_handler_unused, %function
++freertos_tspend_handler_unused:
+     subi     sp, 68
+     stm      r0-r13, (sp)
+     stw      r15, (sp, 56)
+diff --git a/components/wm_dt/config/w800/device_table.toml b/components/wm_dt/config/w800/device_table.toml
+index 9c477cd..b61bb46 100644
+--- a/components/wm_dt/config/w800/device_table.toml
++++ b/components/wm_dt/config/w800/device_table.toml
+@@ -1,435 +1,147 @@
+-# WM IoT SDK Device Table
+-# table_name = "default"
+-
+-[[dev]]
+-dev_name = "rcc"
+-reg_base = 0x40000E00
+-init_cfg = {init_level = "app", init_priority = 0}
+-rcc_cfg = [{type = "cpu",  clock = 80},
+-           {type = "wlan", clock = 160}] #MHz
+-
+-[[dev]]
+-dev_name = "dma"
+-reg_base = 0x40000800
+-init_cfg = {init_level = "app", init_priority = 0}
+-irq_cfg = {irq_num = 4, irq_priority = 0}
+-
+-[[dev]]
+-dev_name = "gpio"
+-init_cfg = {init_level = "app", init_priority = 0}
+-gpio_cfg = []
+-
+-[[dev]]
+-dev_name = "timer0"
+-reg_base = 0x40011800
+-init_cfg = {init_level = "app", init_priority = 0}
+-irq_cfg = {irq_num = 30, irq_priority = 0}
+-
+-[[dev]]
+-dev_name = "timer1"
+-reg_base = 0x40011800
+-init_cfg = {init_level = "app", init_priority = 0}
+-irq_cfg = {irq_num = 30, irq_priority = 0}
+-
+-[[dev]]
+-dev_name = "timer2"
+-reg_base = 0x40011800
+-init_cfg = {init_level = "app", init_priority = 0}
+-irq_cfg = {irq_num = 30, irq_priority = 0}
+-
+-[[dev]]
+-dev_name = "timer3"
+-reg_base = 0x40011800
+-init_cfg = {init_level = "app", init_priority = 0}
+-irq_cfg = {irq_num = 30, irq_priority = 0}
+-
+-[[dev]]
+-dev_name = "timer4"
+-reg_base = 0x40011800
+-init_cfg = {init_level = "app", init_priority = 0}
+-irq_cfg = {irq_num = 30, irq_priority = 0}
+-
+-[[dev]]
+-dev_name = "timer5"
+-reg_base = 0x40011800
+-init_cfg = {init_level = "app", init_priority = 0}
+-irq_cfg = {irq_num = 30, irq_priority = 0}
+-
+-[[dev]]
+-dev_name = "uart0"
+-reg_base = 0x40010600
+-init_cfg = {init_level = "app", init_priority = 0}
+-uart_cfg = {baudrate = 115200, parity = "none", stop_bits = 1, data_bits = 8, flow_ctrl = "none"}
+-irq_cfg = {irq_num = 16, irq_priority = 0}
+-pin_cfg = [{pin = 35, fun = "fun1"}, #tx
+-           {pin = 36, fun = "fun1"}] #rx
+-rcc_device = "rcc"
+-
+-[[dev]]
+-dev_name = "uart1"
+-reg_base = 0x40010800
+-init_cfg = {init_level = "app", init_priority = 0}
+-uart_cfg = {baudrate = 115200, parity = "none", stop_bits = 1, data_bits = 8, flow_ctrl = "none"}
+-irq_cfg = {irq_num = 17, irq_priority = 0}
+-pin_cfg = [{pin = 22, fun = "fun1"}, #tx
+-           {pin = 23, fun = "fun1"}] #rx
+-rcc_device = "rcc"
+-
+-[[dev]]
+-dev_name = "uart2"
+-reg_base = 0x40010A00
+-init_cfg = {init_level = "app", init_priority = 0}
+-uart_cfg = {baudrate = 115200, parity = "none", stop_bits = 1, data_bits = 8, flow_ctrl = "rts_cts"}
+-irq_cfg = {irq_num = 19, irq_priority = 0}
+-pin_cfg = [{pin = 18, fun = "fun3"},
+-           {pin = 19, fun = "fun3"},
+-           {pin = 20, fun = "fun2"},
+-           {pin = 21, fun = "fun2"}]
+-rcc_device = "rcc"
+-
+-[[dev]]
+-dev_name = "uart3"
+-reg_base = 0x40010C00
+-init_cfg = {init_level = "app", init_priority = 0}
+-uart_cfg = {baudrate = 115200, parity = "none", stop_bits = 1, data_bits = 8, flow_ctrl = "none"}
+-irq_cfg = {irq_num = 19, irq_priority = 0}
+-pin_cfg = [{pin = 16, fun = "fun3"}, #tx
+-           {pin = 17, fun = "fun3"}] #rx
+-dma_device = "dma"
+-rcc_device = "rcc"
+-
+-[[dev]]
+-dev_name = "uart4"
+-reg_base = 0x40010E00
+-init_cfg = {init_level = "app", init_priority = 0}
+-uart_cfg = {baudrate = 115200, parity = "none", stop_bits = 1, data_bits = 8, flow_ctrl = "none"}
+-irq_cfg = {irq_num = 19, irq_priority = 0}
+-pin_cfg = [{pin = 20, fun = "fun3"}, #tx
+-           {pin = 21, fun = "fun3"}] #rx
+-dma_device = "dma"
+-rcc_device = "rcc"
+-
+-[[dev]]
+-dev_name = "pwm"
+-reg_base = 0x40011E00
+-init_cfg = {init_level = "app", init_priority = 0}
+-irq_cfg = {irq_num = 22, irq_priority = 0}
+-pin_cfg = [{pin = 16, fun = "fun1"},
+-           {pin = 17, fun = "fun1"},
+-           {pin = 18, fun = "fun1"},
+-           {pin = 19, fun = "fun1"},
+-           {pin = 4,  fun = "fun3"},
+-           {pin = 24, fun = "fun3"}] #PWM Brake Input
+-dma_device = "dma"
+-
+-[[dev]]
+-dev_name = "iflash"
+-reg_base = 0x40002000
+-flash_cfg = {quad_spi = true}
+-init_cfg = {init_level = "app", init_priority = 0}
+-
+-[[dev]]
+-dev_name = "i2c"
+-reg_base = 0x40010000
+-init_cfg = {init_level = "app", init_priority = 0}
+-irq_cfg = {irq_num = 10, irq_priority = 0}
+-i2c_cfg = {max_clock = 400000, addr_10_bits = false}
+-pin_cfg = [{pin = 1, fun = "fun2"}, #sda
+-           {pin = 4, fun = "fun2"}] #scl
+-rcc_device = "rcc"
+-
+-[[dev]]
+-dev_name = "spim"
+-reg_base = 0x40010400
+-init_cfg = {init_level = "app", init_priority = 0}
+-pin_cfg = [{pin = 17, fun = "fun2"}, #clock
+-           {pin = 16, fun = "fun2"}, #miso
+-           {pin = 7,  fun = "fun2"}] #mosi
+-irq_cfg = {irq_num = 12, irq_priority = 0}
+-dma_device = "dma"
+-rcc_device = "rcc"
+-
+-[[dev]]
+-dev_name = "spim_soft"
+-init_cfg = {init_level = "app", init_priority = 0}
+-pin_cfg = [{pin = 24, fun = "fun5", dir = "output", pupd = "float"},    #clock
+-           {pin = 25, fun = "fun5", dir = "input", pupd = "float"},     #miso
+-           {pin = 26,  fun = "fun5", dir = "output", pupd = "float"}]   #mosi
+-
+-[[dev]]
+-dev_name = "spis"
+-reg_base = 0x40010400
+-init_cfg = {init_level = "app", init_priority = 0}
+-pin_cfg = [{pin = 17, fun = "fun2"}, #clock
+-           {pin = 16, fun = "fun2"}, #miso
+-           {pin = 7,  fun = "fun2"}, #mosi
+-           {pin = 20,  fun = "fun1"}] #cs
+-irq_cfg = {irq_num = 12, irq_priority = 0}
+-dma_device = "dma"
+-rcc_device = "rcc"
+-
+-[[dev]]
+-dev_name = "rtc"
+-reg_base = 0x40000D0C
+-init_cfg = {init_level = "app", init_priority = 0}
+-irq_cfg = {irq_num = 29, irq_priority = 0}
+-
+-[[dev]]
+-dev_name = "pmu"
+-reg_base = 0x40000D00
+-init_cfg = {init_level = "app", init_priority = 0}
+-irq_cfg = {irq_num = 29, irq_priority = 0}
+-clk_src = "internal"
+-
+-[[dev]]
+-dev_name = "xpt2046"
+-init_cfg = {init_level = "app", init_priority = 0}
+-if_dev_name = "spim_soft"
+-irq_cfg = {pin = 16, fun = "fun5", dir = "input", pupd = "float"}
+-mirror_image = 0
+-width = 480
+-height = 272
+-spi_cfg = {freq = 2000000, mode = 0, pin_cs = {pin = 27, fun = "fun5", dir = "output", pupd = "float"}}
+-
+-[[dev]]
+-dev_name = "ft6336"
+-init_cfg = {init_level = "app", init_priority = 0}
+-if_dev_name = "i2c"
+-reset_cfg = {pin = 24, fun = "fun5", dir = "output", pupd = "float"}
+-mirror_image = 1
+-width = 479
+-height = 319
+-i2c_cfg = {max_clock = 100000, addr_10_bits = 0}
+-
+-[[dev]]
+-dev_name = "adc"
+-reg_base = 0x40010200
+-init_cfg = {init_level = "app", init_priority = 0}
+-pin_cfg = [{pin = 1, fun = "fun6"}, #adc channel0
+-           {pin = 4, fun = "fun6"}] #adc channel1
+-irq_cfg = {irq_num = 11, irq_priority = 0}
+-adc_cfg = [{adc_channel = 0, pga_gain1 = "level0", pga_gain2 = "level0", adc_cmp = false},
+-           {adc_channel = 1, pga_gain1 = "level0", pga_gain2 = "level0", adc_cmp = false}]
+-dma_device = "dma"
+-rcc_device = "rcc"
+-
+-[[dev]]
+-dev_name = "eeprom0"
+-init_cfg = {init_level = "app", init_priority = 0}
+-i2c_device = "i2c"
+-speed_hz          = 400000
+-size              = 256
+-i2c_addr          = 0x52
+-page_size         = 16
+-addr_width        = 8
+-read_only         = false
+-max_write_time_ms = 5
+-
+-[[dev]]
+-dev_name = "eeprom1"
+-init_cfg = {init_level = "app", init_priority = 0}
+-pin_cfg = {pin = 21, fun = "fun5", dir = "output", pupd = "float"} #Write Protection
+-i2c_device = "i2c"
+-speed_hz          = 100000
+-size              = 256
+-i2c_addr          = 0x50
+-page_size         = 16
+-addr_width        = 8
+-read_only         = false
+-max_write_time_ms = 10
+-
+-[[dev]]
+-dev_name = "flash_w25q"
+-init_cfg = {init_level = "app", init_priority = 0}
+-flash_cfg = {quad_spi = false}
+-spi_cfg = {mode = 0, freq = 20000000, pin_cs = {pin = 26, fun = "fun5", dir = "output", pupd = "float"}} #freq Mhz
+-spi_device = "spim"
+-
+-[[dev]]
+-dev_name = "flash_gd25q"
+-init_cfg = {init_level = "app", init_priority = 0}
+-flash_cfg = {quad_spi = false}
+-spi_cfg = {mode = 0, freq = 20000000, pin_cs = {pin = 26, fun = "fun5", dir = "output", pupd = "float"}} #freq Mhz
+-spi_device = "spim"
+-
+-[[dev]]
+-dev_name = "flash_xt25f"
+-init_cfg = {init_level = "app", init_priority = 0}
+-flash_cfg = {quad_spi = false}
+-spi_cfg = {mode = 0, freq = 10000000, pin_cs = {pin = 26, fun = "fun5", dir = "output", pupd = "float"}} #freq Mhz
+-spi_device = "spim"
+-
+-[[dev]]
+-dev_name = "flash_th25q"
+-init_cfg = {init_level = "app", init_priority = 0}
+-flash_cfg = {quad_spi = false}
+-spi_cfg = {mode = 0, freq = 10000000, pin_cs = {pin = 26, fun = "fun5", dir = "output", pupd = "float"}} #freq Mhz
+-spi_device = "spim"
+-
+-[[dev]]
+-dev_name = "i2s"
+-reg_base = 0x40012000
+-init_cfg = {init_level = "app", init_priority = 0}
+-irq_cfg = {irq_num = 23, irq_priority = 0}
+-pin_cfg = [{pin = 24, fun = "fun1"}, #BCLK
+-           {pin = 25, fun = "fun1"}, #LRCLK
+-           {pin = 7,  fun = "fun3"},
+-           {pin = 26, fun = "fun1"},
+-           {pin = 27, fun = "fun1"}]
+-i2s_cfg = {extal_clock_en = false, mclk_hz = 80000000}
+-dma_device = "dma"
+-rcc_device = "rcc"
+-
+-[[dev]]
+-dev_name = "sdmmc"
+-reg_base = 0x40000A00
+-init_cfg = {init_level = "app", init_priority = 0}
+-irq_cfg = {irq_num = 24, irq_priority = 0}
+-pin_cfg = [{pin = 22, fun = "fun2"}, #CLK
+-           {pin = 23, fun = "fun2"}, #CMD
+-           {pin = 24, fun = "fun2"}, #DAT0
+-           {pin = 25, fun = "fun2"}, #DAT1
+-           {pin = 26, fun = "fun2"}, #DAT2
+-           {pin = 27, fun = "fun2"}] #CD/DAT3
+-sdh_cfg = {clock_hz = 40000000, bus_width = 1}
+-dma_device = "dma"
+-rcc_device = "rcc"
+-
+-[[dev]]
+-dev_name = "sdspi"
+-reg_base = 0x40000A00
+-init_cfg = {init_level = "app", init_priority = 0}
+-irq_cfg = {irq_num = 24, irq_priority = 0}
+-pin_cfg = [{pin = 22, fun = "fun2"}, #CLK
+-           {pin = 23, fun = "fun2"}] #MOSI
+-dma_device = "dma"
+-rcc_device = "rcc"
+-
+-[[dev]]
+-dev_name = "nv3041a_spi"
+-init_cfg = {init_level = "app", init_priority = 0}
+-spi_cfg = {mode = 0, freq = 40000000, pin_cs = {pin_num = 27, pin_mux = "fun5", dir = "output", pupd = "float"}}
+-pin_lcd_reset = 26
+-pin_lcd_dcx = 25
+-pin_lcd_led = 24
+-pin_lcd_te  = -1
+-spi_device = "sdspi"
+-gpio_device = "gpio"
+-
+-[[dev]]
+-dev_name = "gc9a01_spi"
+-init_cfg = {init_level = "app", init_priority = 0}
+-spi_cfg = {mode = 0, freq = 30000000, pin_cs = {pin_num = 27, pin_mux = "fun5", dir = "output", pupd = "float"}}
+-pin_lcd_reset = 26
+-pin_lcd_dcx = 25
+-pin_lcd_led = 24
+-pin_lcd_te  = -1
+-spi_device = "sdspi"
+-gpio_device = "gpio"
+-
+-[[dev]]
+-dev_name = "st7735_spi"
+-init_cfg = {init_level = "app", init_priority = 0}
+-spi_cfg = {mode = 0, freq = 15000000, pin_cs = {pin_num = 27, pin_mux = "fun5", dir = "output", pupd = "float"}}
+-pin_lcd_reset = 26
+-pin_lcd_dcx = 25
+-pin_lcd_led = 24
+-pin_lcd_te  = -1
+-spi_device = "sdspi"
+-gpio_device = "gpio"
+-
+-[[dev]]
+-dev_name = "gz035_spi"
+-init_cfg = {init_level = "app", init_priority = 0}
+-spi_cfg = {mode = 0, freq = 15000000, pin_cs = {pin_num = 27, pin_mux = "fun5", dir = "output", pupd = "float"}}
+-pin_lcd_reset = 26
+-pin_lcd_dcx = 25
+-pin_lcd_led = 24
+-pin_lcd_te  = -1
+-spi_device = "sdspi"
+-gpio_device = "gpio"
+-
+-[[dev]]
+-dev_name = "wdt"
+-reg_base = 0x40011600
+-init_cfg = {init_level = "app", init_priority = 0}
+-irq_cfg = {irq_num = 31, irq_priority = 0}
+-wdt_cfg = {counter_value = 10000000}
+-
+-[[dev]]
+-dev_name = "psram"
+-reg_base = 0x40002200
+-init_cfg = {init_level = "app", init_priority = 0}
+-pin_cfg = [{pin = 16, fun = "fun4"}, #SCLK
+-           {pin = 17, fun = "fun4"}, #CS
+-           {pin = 18, fun = "fun4"}, #SIO0
+-           {pin = 19, fun = "fun4"}, #SIO1
+-           {pin = 20, fun = "fun4"}, #SIO2
+-           {pin = 21, fun = "fun4"}] #SIO3
+-psram_cfg = {qspi = true, clock_hz = 20000000}
+-dma_device = "dma"
+-rcc_device = "rcc"
+-
+-[[dev]]
+-dev_name = "crc"
+-reg_base = 0x40000600
+-init_cfg = {init_level = "app", init_priority = 0}
+-rcc_device = "rcc"
+-
+-[[dev]]
+-dev_name = "crypto"
+-reg_base = 0x40000600
+-init_cfg = {init_level = "app", init_priority = 0}
+-rcc_device = "rcc"
+-
+-[[dev]]
+-dev_name = "hash"
+-reg_base = 0x40000600
+-init_cfg = {init_level = "app", init_priority = 0}
+-rcc_device = "rcc"
+-
+-[[dev]]
+-dev_name = "rng"
+-reg_base = 0x40000600
+-init_cfg = {init_level = "app", init_priority = 0}
+-rcc_device = "rcc"
+-
+-[[dev]]
+-dev_name = "rsa"
+-reg_base = 0x40000000
+-init_cfg = {init_level = "app", init_priority = 0}
+-rcc_device = "rcc"
+-
+-[[dev]]
+-dev_name = "es8374"
+-init_cfg = {init_level = "app", init_priority = 0}
+-codec_cfg = {i2c_address = 0x10, in_port = 2, out_port = 3, jack_pin = -1, pa_pin = -1, max_gain = 0}
+-i2s_device = "i2s"
+-i2c_device = "i2c"
+-
+-[[dev]]
+-dev_name = "sdio_slave"
+-reg_base = 0x40002400
+-wrapper_reg_base = 0x40002800
+-init_cfg = {init_level = "app", init_priority = 0}
+-irq_cfg = {irq_num = 0, irq_priority = 0}
+-pin_cfg = [{pin = 22, fun = "fun4"}, #CLK
+-           {pin = 23, fun = "fun4"}, #CMD
+-           {pin = 24, fun = "fun4"}, #DAT0
+-           {pin = 25, fun = "fun4"}, #DAT1
+-           {pin = 26, fun = "fun4"}, #DAT2
+-           {pin = 27, fun = "fun4"}] #CD/DAT3
+-rcc_device = "rcc"
+-
+-[[dev]]
+-dev_name = "hspi_slave"
+-reg_base = 0x40002600
+-wrapper_reg_base = 0x40002800
+-init_cfg = {init_level = "app", init_priority = 0}
+-irq_cfg = {irq_num = 0, irq_priority = 0}
+-pin_cfg = [{pin = 22, fun = "fun3"}, #CLK
+-           {pin = 23, fun = "fun3"}, #INT
+-           {pin = 25, fun = "fun3"}, #CS
+-           {pin = 26, fun = "fun3"}, #MOSI
+-           {pin = 27, fun = "fun3"}] #MISO
+-rcc_device = "rcc"
++# WM IoT SDK Device Table
++# table_name = "default"
++
++[[dev]]
++dev_name = "rcc"
++reg_base = 0x40000E00
++init_cfg = {init_level = "app", init_priority = 0}
++rcc_cfg = [{type = "cpu",  clock = 80},
++           {type = "wlan", clock = 160}] #MHz
++
++[[dev]]
++dev_name = "dma"
++reg_base = 0x40000800
++init_cfg = {init_level = "app", init_priority = 0}
++irq_cfg = {irq_num = 4, irq_priority = 0}
++
++[[dev]]
++dev_name = "gpio"
++init_cfg = {init_level = "app", init_priority = 0}
++gpio_cfg = []
++
++[[dev]]
++dev_name = "timer0"
++reg_base = 0x40011800
++init_cfg = {init_level = "app", init_priority = 0}
++irq_cfg = {irq_num = 30, irq_priority = 0}
++
++[[dev]]
++dev_name = "timer1"
++reg_base = 0x40011800
++init_cfg = {init_level = "app", init_priority = 0}
++irq_cfg = {irq_num = 30, irq_priority = 0}
++
++[[dev]]
++dev_name = "timer2"
++reg_base = 0x40011800
++init_cfg = {init_level = "app", init_priority = 0}
++irq_cfg = {irq_num = 30, irq_priority = 0}
++
++[[dev]]
++dev_name = "timer3"
++reg_base = 0x40011800
++init_cfg = {init_level = "app", init_priority = 0}
++irq_cfg = {irq_num = 30, irq_priority = 0}
++
++[[dev]]
++dev_name = "timer4"
++reg_base = 0x40011800
++init_cfg = {init_level = "app", init_priority = 0}
++irq_cfg = {irq_num = 30, irq_priority = 0}
++
++[[dev]]
++dev_name = "timer5"
++reg_base = 0x40011800
++init_cfg = {init_level = "app", init_priority = 0}
++irq_cfg = {irq_num = 30, irq_priority = 0}
++
++[[dev]]
++dev_name = "uart0"
++reg_base = 0x40010600
++init_cfg = {init_level = "app", init_priority = 0}
++uart_cfg = {baudrate = 115200, parity = "none", stop_bits = 1, data_bits = 8, flow_ctrl = "none"}
++irq_cfg = {irq_num = 16, irq_priority = 0}
++pin_cfg = [{pin = 35, fun = "fun1"}, #tx
++           {pin = 36, fun = "fun1"}] #rx
++rcc_device = "rcc"
++
++[[dev]]
++dev_name = "iflash"
++reg_base = 0x40002000
++flash_cfg = {quad_spi = true}
++init_cfg = {init_level = "app", init_priority = 0}
++
++[[dev]]
++dev_name = "rtc"
++reg_base = 0x40000D0C
++init_cfg = {init_level = "app", init_priority = 0}
++irq_cfg = {irq_num = 29, irq_priority = 0}
++
++[[dev]]
++dev_name = "pmu"
++reg_base = 0x40000D00
++init_cfg = {init_level = "app", init_priority = 0}
++irq_cfg = {irq_num = 29, irq_priority = 0}
++clk_src = "internal"
++
++[[dev]]
++dev_name = "adc"
++reg_base = 0x40010200
++init_cfg = {init_level = "app", init_priority = 0}
++pin_cfg = [{pin = 1, fun = "fun6"}, #adc channel0
++           {pin = 4, fun = "fun6"}] #adc channel1
++irq_cfg = {irq_num = 11, irq_priority = 0}
++adc_cfg = [{adc_channel = 0, pga_gain1 = "level0", pga_gain2 = "level0", adc_cmp = false},
++           {adc_channel = 1, pga_gain1 = "level0", pga_gain2 = "level0", adc_cmp = false}]
++dma_device = "dma"
++rcc_device = "rcc"
++
++[[dev]]
++dev_name = "eeprom0"
++init_cfg = {init_level = "app", init_priority = 0}
++i2c_device = "i2c"
++speed_hz          = 400000
++size              = 256
++i2c_addr          = 0x52
++page_size         = 16
++addr_width        = 8
++read_only         = false
++max_write_time_ms = 5
++
++[[dev]]
++dev_name = "wdt"
++reg_base = 0x40011600
++init_cfg = {init_level = "app", init_priority = 0}
++irq_cfg = {irq_num = 31, irq_priority = 0}
++wdt_cfg = {counter_value = 10000000}
++
++[[dev]]
++dev_name = "crc"
++reg_base = 0x40000600
++init_cfg = {init_level = "app", init_priority = 0}
++rcc_device = "rcc"
++
++[[dev]]
++dev_name = "crypto"
++reg_base = 0x40000600
++init_cfg = {init_level = "app", init_priority = 0}
++rcc_device = "rcc"
++
++[[dev]]
++dev_name = "hash"
++reg_base = 0x40000600
++init_cfg = {init_level = "app", init_priority = 0}
++rcc_device = "rcc"
++
++[[dev]]
++dev_name = "rng"
++reg_base = 0x40000600
++init_cfg = {init_level = "app", init_priority = 0}
++rcc_device = "rcc"
++
++[[dev]]
++dev_name = "rsa"
++reg_base = 0x40000000
++init_cfg = {init_level = "app", init_priority = 0}
++rcc_device = "rcc"
++
+diff --git a/components/wm_soc/w80x/lib/librf.a b/components/wm_soc/w80x/lib/librf.a
+index 254eeb0..4de140c 100644
+Binary files a/components/wm_soc/w80x/lib/librf.a and b/components/wm_soc/w80x/lib/librf.a differ
+diff --git a/components/wm_soc/w80x/src/wm_soc_init.c b/components/wm_soc/w80x/src/wm_soc_init.c
+index a91d1a0..be5df19 100644
+--- a/components/wm_soc/w80x/src/wm_soc_init.c
++++ b/components/wm_soc/w80x/src/wm_soc_init.c
+@@ -16,6 +16,7 @@
+ 
+ extern void wm_log_port_init(void);
+ extern void cxx_system_init(void);
++extern void bt_mark(char c);   /* boot trace (temp_rtt boot_trace.c) */
+ 
+ void wm_soc_basic_init(wm_device_t *rcc_dev)
+ {
+@@ -85,4 +86,6 @@ void soc_init(void)
+     wm_log_init();
+ #endif /* CONFIG_COMPONENT_LOG_ENABLED */
+ #endif /* CONFIG_LOG_DEFAULT_LEVEL */
++
++    bt_mark('S');   /* boot trace: soc_init done */
+ }
+diff --git a/components/wm_system/src/wm_system.c b/components/wm_system/src/wm_system.c
+index ba2dd9c..3f303ab 100644
+--- a/components/wm_system/src/wm_system.c
++++ b/components/wm_system/src/wm_system.c
+@@ -38,6 +38,7 @@ extern int main(void);
+ extern void wm_soc_basic_init(wm_device_t *rcc_dev);
+ extern const char *wm_sdk_build_time;
+ extern const char *wm_sdk_build_date;
++extern void bt_mark(char c);   /* boot trace (temp_rtt boot_trace.c) */
+ 
+ static void wm_sys_clk_set(uint8_t clk)
+ {
+@@ -339,11 +340,15 @@ static void dump_chip_info(void)
+ 
+ static void wm_start_task(void *data)
+ {
++    bt_mark('M');   /* boot trace: first FreeRTOS task running */
+     wm_drv_uart_init(CONFIG_LOG_PRINT_UART_DEVICE, WM_SYSTEM_UART_LOG_RX_BUF_SIZE, WM_SYSTEM_UART_LOG_TX_BUF_SIZE);
++    bt_mark('U');
+ 
+     wm_drv_flash_init("iflash");
++    bt_mark('F');
+ 
+     wm_partition_table_init();
++    bt_mark('P');
+ 
+ #if defined(CONFIG_CHIP_HAVE_WIFI) || defined(CONFIG_CHIP_HAVE_BT)
+     wm_ft_param_init();
+@@ -356,6 +361,7 @@ static void wm_start_task(void *data)
+ #ifdef CONFIG_COMPONENT_NVS_ENABLED
+     wm_nvs_init(WM_NVS_DEF_PARTITION);
+ #endif
++    bt_mark('N');
+ 
+     dump_chip_info();
+ 
+@@ -363,10 +369,13 @@ static void wm_start_task(void *data)
+ 
+     /* auto driver init */
+     wm_dt_auto_init_device();
++    bt_mark('D');
+ 
+     /* auto components init */
+     wm_components_init();
++    bt_mark('C');
+ 
++    bt_mark('m');
+     main();
+ 
+     wm_os_internal_task_del(NULL);
+@@ -376,21 +385,31 @@ void wm_start(void)
+ {
+     wm_device_t *rcc_dev = NULL;
+ 
++    bt_mark('W');
+     wm_hal_irq_init();
++    bt_mark('1');
+ 
+     rcc_dev = wm_drv_clock_init("rcc");
++    bt_mark('2');
+ 
+     wm_heap_append_to_heap(WM_HEAP_PSRAM_NAME);
+ 
+     wm_soc_basic_init(rcc_dev);
++    bt_mark('3');
+ 
+     wm_sys_init(rcc_dev);
++    bt_mark('4');
+ 
+     wm_libc_init();
++    bt_mark('5');
+ 
+-    wm_os_internal_task_create(NULL, "main", wm_start_task, NULL, WM_TASK_MAIN_STACK, WM_TASK_MAIN_PRIO, 0);
+-
+-    wm_os_internal_start_scheduler();
++    /* HIJACK (temp_rtt RT-Thread Nano 实验版):
++     * FreeRTOS 调度器不启动，main() 直接在 reset 上下文里跑 Nano 初始化，
++     * rt_system_scheduler_start 后 Nano 独占 CPU（tspend 归 Nano 强符号）。
++     * 时钟/中断/heap/GPIO 驱动已在前面初始化完毕。 */
++    bt_mark('J');
++    main();
++    bt_mark('X');   /* main 返回了（不应发生） */
+ 
+     return;
+ }
+diff --git a/components/xt804/CMakeLists.txt b/components/xt804/CMakeLists.txt
+index 4086e40..c85f4e0 100644
+--- a/components/xt804/CMakeLists.txt
++++ b/components/xt804/CMakeLists.txt
+@@ -12,9 +12,13 @@ if(${CONFIG_CHIP_W80X})
+                           "src/vectors.S"
+                           )
+ 
+-    list(APPEND ADD_STATIC_LIB "${SDK_PATH}/components/wm_soc/${CONFIG_CHIP_FAMILY_NAME}/lib/libcsi_math.a"
+-                               "${SDK_PATH}/components/wm_soc/${CONFIG_CHIP_FAMILY_NAME}/lib/libcsi_dsp2_nn.a"
+-                               )
++    # libcsi_math/libcsi_dsp2_nn 不再链接（2026-12-09 temp_rtt）：
++    # whole-archive 强拉会带出 soft-float f64 成员（FPU ABI 冲突 + 拉 crt0）
++    # 和悬空引用成员（csi_radix4_butterfly_q15 等库内无定义）。RT-Thread
++    # Nano 实验版完全不用 DSP 数学。需要时改回。
++    #list(APPEND ADD_STATIC_LIB "${SDK_PATH}/components/wm_soc/${CONFIG_CHIP_FAMILY_NAME}/lib/libcsi_math.a"
++    #                           "${SDK_PATH}/components/wm_soc/${CONFIG_CHIP_FAMILY_NAME}/lib/libcsi_dsp2_nn.a"
++    #                           )
+ 
+     register_component()
+ endif()
+diff --git a/components/xt804/src/cpu_init.c b/components/xt804/src/cpu_init.c
+index 6ca9d4a..b12a40c 100644
+--- a/components/xt804/src/cpu_init.c
++++ b/components/xt804/src/cpu_init.c
+@@ -19,6 +19,8 @@ extern int32_t g_top_irqstack;
+ extern uint32_t csi_coret_get_load(void);
+ extern uint32_t csi_coret_get_value(void);
+ 
++extern void bt_mark(char c);   /* boot trace (temp_rtt boot_trace.c) */
++
+ uint32_t irq_vectors[CONFIG_IRQ_VECTOR_SIZE / sizeof(uint32_t)] ATTRIBUTE_IRQRAM;
+ 
+ static void _delay(uint32_t n_us)
+@@ -101,4 +103,6 @@ void cpu_init(void)
+ 
+     NVIC_DisableIRQ(WM_IRQ_UART0);
+     NVIC_ClearPendingIRQ(WM_IRQ_UART0);
++
++    // bt_mark('c');   /* boot trace: cpu_init done（2026-12-13 注释：v25 构建无 boot_trace.o；打点由 RTT 侧 board.c 承担） */
+ }
+diff --git a/components/xt804/src/isr.c b/components/xt804/src/isr.c
+index b2b54e0..036362e 100644
+--- a/components/xt804/src/isr.c
++++ b/components/xt804/src/isr.c
+@@ -1,135 +1,141 @@
+-/*
+- * Copyright (C) 2017 C-SKY Microsystems Co., Ltd. All rights reserved.
+- *
+- * Licensed under the Apache License, Version 2.0 (the "License");
+- * you may not use this file except in compliance with the License.
+- * You may obtain a copy of the License at
+- *
+- *   http://www.apache.org/licenses/LICENSE-2.0
+- *
+- * Unless required by applicable law or agreed to in writing, software
+- * distributed under the License is distributed on an "AS IS" BASIS,
+- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+- * See the License for the specific language governing permissions and
+- * limitations under the License.
+- */
+-
+-/******************************************************************************
+- * @file     isr.c
+- * @brief    source file for the interrupt server route
+- * @version  V1.0
+- * @date     02. June 2017
+- ******************************************************************************/
+-#include <csi_config.h>
+-#include "wm_irq.h"
+-#include "wm_hal_irq.h"
+-#include "wm_attr.h"
+-
+-extern void systick_handler(void);
+-extern void socv_SysTick_Handler(void);
+-extern void xPortSysTickHandler(void);
+-extern void OSTimeTick(void);
+-extern void SDIOA_IRQHandler(void);
+-extern void HSPI_IRQHandler(void);
+-extern void TIMER0_5_IRQHandler(void);
+-extern void CRYPTION_IRQHandler(void);
+-extern void RSA_F_IRQHandler(void);
+-extern void GPIO_UART0_IRQHandler(void);
+-
+-extern int csi_kernel_intrpt_enter(void);
+-extern int csi_kernel_intrpt_exit(void);
+-
+-extern void PMU_TIMER0_IRQHandler(void);
+-extern void PMU_TIMER1_IRQHandler(void);
+-extern void PMU_GPIO_WAKE_IRQHandler(void);
+-extern void PMU_RTC_IRQHandler(void);
+-
+-#define readl(addr) \
+-    ({ unsigned int __v = (*(volatile unsigned int *) (addr)); __v; })
+-
+-#ifndef CONFIG_KERNEL_NONE
+-#define  CSI_INTRPT_ENTER() csi_kernel_intrpt_enter()
+-#define  CSI_INTRPT_EXIT()  csi_kernel_intrpt_exit()
+-#else
+-#define  CSI_INTRPT_ENTER()
+-#define  CSI_INTRPT_EXIT()
+-#endif
+-
+-wm_hal_irq_info_t g_sw_irq_vector[WM_IRQ_MAX] = {0};
+-
+-ATTRIBUTE_ISR void irq_interrupt_entry(void)
+-{
+-    wm_hal_sw_irq_handle handler;
+-    void *arg;
+-    uint32_t vec = 0;
+-
+-    CSI_INTRPT_ENTER();
+-    asm volatile(
+-        "mfcr    %0, psr \n"
+-        "lsri    %0, 16 \n"
+-        "sextb   %0 \n"
+-        :"=r"(vec):);
+-
+-    vec -= WM_IRQ_SYS_INTR_NUM;
+-
+-    if (vec < WM_IRQ_MAX) {
+-        handler = g_sw_irq_vector[vec].handler;
+-        arg = g_sw_irq_vector[vec].arg;
+-        if (handler) {
+-            handler(vec, arg);
+-        }
+-    }
+-    CSI_INTRPT_EXIT();
+-}
+-
+-//static int tick_test = 0;
+-ATTRIBUTE_ISR void coret_irq_handler(void)
+-{
+-#if 0
+-    if (1000==tick_test)
+-    {
+-        tick_test = 2000;
+-        tls_watchdog_start_cal_elapsed_time();
+-    }
+-    else if (2000 == tick_test)
+-    {
+-        printf("tick=%u\r\n", tls_watchdog_stop_cal_elapsed_time());
+-        tick_test = 0;
+-    }
+-    else
+-    {
+-        tick_test++;
+-    }
+-#endif
+-
+-#ifndef CONFIG_KERNEL_FREERTOS
+-    CSI_INTRPT_ENTER();
+-#endif
+-
+-    readl(0xE000E010);
+-
+-/*
+-#ifdef TLS_CONFIG_FPGA
+-    socv_SysTick_Handler();
+-#endif
+-*/
+-
+-#if defined(CONFIG_KERNEL_RHINO)
+-    systick_handler();
+-#elif defined(CONFIG_KERNEL_FREERTOS)
+-    xPortSysTickHandler();
+-#elif defined(CONFIG_KERNEL_UCOS)
+-    OSTimeTick();
+-#endif
+-
+-#ifndef CONFIG_KERNEL_FREERTOS
+-    CSI_INTRPT_EXIT();
+-#endif
+-}
+-
+-ATTRIBUTE_ISR void gpsec_irq_handler(void)
+-{
+-    CSI_INTRPT_ENTER();
+-    //CRYPTION_IRQHandler();
+-    CSI_INTRPT_EXIT();
+-}
++/*
++ * Copyright (C) 2017 C-SKY Microsystems Co., Ltd. All rights reserved.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *   http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++/******************************************************************************
++ * @file     isr.c
++ * @brief    source file for the interrupt server route
++ * @version  V1.0
++ * @date     02. June 2017
++ ******************************************************************************/
++#include <csi_config.h>
++#include "wm_irq.h"
++#include "wm_hal_irq.h"
++#include "wm_attr.h"
++
++extern void systick_handler(void);
++extern void socv_SysTick_Handler(void);
++extern void xPortSysTickHandler(void);
++extern void OSTimeTick(void);
++extern void SDIOA_IRQHandler(void);
++extern void HSPI_IRQHandler(void);
++extern void TIMER0_5_IRQHandler(void);
++extern void CRYPTION_IRQHandler(void);
++extern void RSA_F_IRQHandler(void);
++extern void GPIO_UART0_IRQHandler(void);
++
++extern int csi_kernel_intrpt_enter(void);
++extern int csi_kernel_intrpt_exit(void);
++
++extern void PMU_TIMER0_IRQHandler(void);
++extern void PMU_TIMER1_IRQHandler(void);
++extern void PMU_GPIO_WAKE_IRQHandler(void);
++extern void PMU_RTC_IRQHandler(void);
++
++#define readl(addr) \
++    ({ unsigned int __v = (*(volatile unsigned int *) (addr)); __v; })
++
++#ifndef CONFIG_KERNEL_NONE
++#define  CSI_INTRPT_ENTER() csi_kernel_intrpt_enter()
++#define  CSI_INTRPT_EXIT()  csi_kernel_intrpt_exit()
++#else
++#define  CSI_INTRPT_ENTER()
++#define  CSI_INTRPT_EXIT()
++#endif
++
++wm_hal_irq_info_t g_sw_irq_vector[WM_IRQ_MAX] = {0};
++
++ATTRIBUTE_ISR void irq_interrupt_entry(void)
++{
++    wm_hal_sw_irq_handle handler;
++    void *arg;
++    uint32_t vec = 0;
++
++    CSI_INTRPT_ENTER();
++    asm volatile(
++        "mfcr    %0, psr \n"
++        "lsri    %0, 16 \n"
++        "sextb   %0 \n"
++        :"=r"(vec):);
++
++    vec -= WM_IRQ_SYS_INTR_NUM;
++
++    if (vec < WM_IRQ_MAX) {
++        handler = g_sw_irq_vector[vec].handler;
++        arg = g_sw_irq_vector[vec].arg;
++        if (handler) {
++            handler(vec, arg);
++        }
++    }
++    CSI_INTRPT_EXIT();
++}
++
++//static int tick_test = 0;
++void __attribute__((weak)) user_tick_hook(void) { }
++int __attribute__((weak)) user_tick_mode = 0;   /* 非0: 外部内核（如 RT-Thread Nano）接管 tick，跳过 FreeRTOS 处理 */
++    
++ATTRIBUTE_ISR void coret_irq_handler(void)
++{
++#if 0
++    if (1000==tick_test)
++    {
++        tick_test = 2000;
++        tls_watchdog_start_cal_elapsed_time();
++    }
++    else if (2000 == tick_test)
++    {
++        printf("tick=%u\r\n", tls_watchdog_stop_cal_elapsed_time());
++        tick_test = 0;
++    }
++    else
++    {
++        tick_test++;
++    }
++#endif
++
++#ifndef CONFIG_KERNEL_FREERTOS
++    CSI_INTRPT_ENTER();
++#endif
++
++    readl(0xE000E010);
++
++/*
++#ifdef TLS_CONFIG_FPGA
++    socv_SysTick_Handler();
++#endif
++*/
++
++#if defined(CONFIG_KERNEL_RHINO)
++    systick_handler();
++#elif defined(CONFIG_KERNEL_FREERTOS)
++    if (!user_tick_mode) {
++        xPortSysTickHandler();
++    }
++    user_tick_hook();
++#elif defined(CONFIG_KERNEL_UCOS)
++    OSTimeTick();
++#endif
++
++#ifndef CONFIG_KERNEL_FREERTOS
++    CSI_INTRPT_EXIT();
++#endif
++}
++
++ATTRIBUTE_ISR void gpsec_irq_handler(void)
++{
++    CSI_INTRPT_ENTER();
++    //CRYPTION_IRQHandler();
++    CSI_INTRPT_EXIT();
++}
+diff --git a/components/xt804/src/startup.S b/components/xt804/src/startup.S
+index 6e7f729..7a60f5f 100644
+--- a/components/xt804/src/startup.S
++++ b/components/xt804/src/startup.S
+@@ -116,6 +116,10 @@ reset_handler:
+     lrw     r0, g_top_irqstack
+     mov     sp, r0
+ 
++    /* boot trace: 'R' reset entry (sp ready) */
++    movi    r0, 82
++    jbsr    bt_mark
++
+ /*
+  *	move __Vectors to irq_vectors
+  */
+@@ -138,6 +142,10 @@ reset_handler:
+ 
+ .L_loopv0_done:
+ 
++    /* boot trace: 'v' vector copy done */
++    movi    r0, 118
++    jbsr    bt_mark
++
+ /*
+  *  The ranges of copy from/to are specified by following symbols
+  *    __etext: LMA of start of the section to copy from. Usually end of text
+@@ -165,6 +173,10 @@ reset_handler:
+ 
+ .L_loop0_done:
+ 
++    /* boot trace: 'd' data copy done */
++    movi    r0, 100
++    jbsr    bt_mark
++
+ /*
+  *  The BSS section is specified by following symbols
+  *    __bss_start__: start of the BSS section.
+@@ -191,6 +203,10 @@ reset_handler:
+ .L_loop1_done:
+ #endif
+ 
++    /* boot trace: 'b' bss clear done */
++    movi    r0, 98
++    jbsr    bt_mark
++
+ #ifndef __NO_SYSTEM_INIT
+     jbsr    cpu_init
+ #endif
+@@ -199,6 +215,10 @@ reset_handler:
+     jbsr    soc_init
+ #endif
+ 
++    /* boot trace: 's' soc_init done */
++    movi    r0, 115
++    jbsr    bt_mark
++
+     jbsr    wm_start
+     .size   reset_handler, . - reset_handler
+ 
+diff --git a/components/xt804/src/trap_c.c b/components/xt804/src/trap_c.c
+index 207209b..d12a9c8 100644
+--- a/components/xt804/src/trap_c.c
++++ b/components/xt804/src/trap_c.c
+@@ -1,152 +1,166 @@
+-/*
+- * Copyright (C) 2017 C-SKY Microsystems Co., Ltd. All rights reserved.
+- *
+- * Licensed under the Apache License, Version 2.0 (the "License");
+- * you may not use this file except in compliance with the License.
+- * You may obtain a copy of the License at
+- *
+- *   http://www.apache.org/licenses/LICENSE-2.0
+- *
+- * Unless required by applicable law or agreed to in writing, software
+- * distributed under the License is distributed on an "AS IS" BASIS,
+- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+- * See the License for the specific language governing permissions and
+- * limitations under the License.
+- */
+-
+-/******************************************************************************
+- * @file     trap_c.c
+- * @brief    source file for the trap process
+- * @version  V1.0
+- * @date     12. December 2017
+- ******************************************************************************/
+-#include "wmsdk_config.h"
+-#include <stdint.h>
+-#include <stdio.h>
+-#include <stdlib.h>
+-#include <csi_config.h>
+-#ifdef CONFIG_XT804_TRAP_OUTPUT_RAMDUMP
+-#include "wm_debug.h"
+-#endif
+-
+-/* Use in local range, so it is not added to the header file
+-   Use wm_printf_direct because iterrupt is no work now
+-*/
+-extern int wm_printf_direct(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+-
+-void trap_c(unsigned int *regs)
+-{
+-    int i;
+-    unsigned int vec = 0;
+-
+-    asm volatile("mfcr    %0, psr \n"
+-                 "lsri    %0, 16 \n"
+-                 "sextb   %0 \n"
+-                 : "=r"(vec)
+-                 :);
+-
+-    wm_printf_direct("\r\n");
+-    wm_printf_direct("CPU Exception : %u", vec);
+-    wm_printf_direct("\r\n");
+-
+-#ifdef CONFIG_XT804_TRAP_PRINT_STR
+-    wm_printf_direct("Exception name: ");
+-    switch (vec) {
+-        case 1:
+-        {
+-            wm_printf_direct("Unaligned access");
+-            break;
+-        }
+-        case 2:
+-        {
+-            wm_printf_direct("Access error");
+-            break;
+-        }
+-        case 3:
+-        {
+-            wm_printf_direct("Divide by zero");
+-            break;
+-        }
+-        case 4:
+-        {
+-            wm_printf_direct("Illegal instruction");
+-            break;
+-        }
+-        case 5:
+-        {
+-            wm_printf_direct("Privilege violation");
+-            break;
+-        }
+-        case 6:
+-        {
+-            wm_printf_direct("tracking");
+-            break;
+-        }
+-        case 7:
+-        {
+-            wm_printf_direct("Break point");
+-            break;
+-        }
+-        case 8:
+-        {
+-            wm_printf_direct("Unrecoverable error");
+-            break;
+-        }
+-        case 9:
+-        {
+-            wm_printf_direct("Idly");
+-            break;
+-        }
+-        case 16:
+-        case 17:
+-        case 18:
+-        case 19:
+-        {
+-            wm_printf_direct("Trap instruction");
+-            break;
+-        }
+-        case 22:
+-        {
+-            wm_printf_direct("TSPEND");
+-            break;
+-        }
+-        case 30:
+-        {
+-            wm_printf_direct("Floating-point arithmetic");
+-            break;
+-        }
+-        default:
+-        {
+-            wm_printf_direct("Other");
+-            break;
+-        }
+-    }
+-    wm_printf_direct("\r\n");
+-#endif
+-
+-    wm_printf_direct("\r\n");
+-
+-    for (i = 0; i < 16; i++) {
+-        wm_printf_direct("r%-2d: 0x%08x\t", i, regs[i]);
+-
+-        if ((i % 4) == 3) {
+-            wm_printf_direct("\r\n");
+-        }
+-    }
+-
+-    wm_printf_direct("\r\n");
+-    wm_printf_direct("psr: 0x%08x\r\n", regs[16]);
+-    wm_printf_direct("pc : 0x%08x\r\n", regs[17]);
+-
+-    wm_printf_direct("\r\n");
+-    wm_printf_direct("Show pc info by run: %saddr2line -p -f -e ./build/%s.elf -a 0x%08x 0x%08x\r\n", CONFIG_TOOLCHAIN_PREFIX,
+-           CONFIG_PROJECT_NAME, regs[17], regs[15]);
+-
+-#ifdef CONFIG_XT804_TRAP_OUTPUT_RAMDUMP
+-    wm_output_ramdump(regs, 72); ////4 * 18
+-#endif
+-
+-    while (1)
+-        ;
+-}
+-
++/*
++ * Copyright (C) 2017 C-SKY Microsystems Co., Ltd. All rights reserved.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *   http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++/******************************************************************************
++ * @file     trap_c.c
++ * @brief    source file for the trap process
++ * @version  V1.0
++ * @date     12. December 2017
++ ******************************************************************************/
++#include "wmsdk_config.h"
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <csi_config.h>
++#ifdef CONFIG_XT804_TRAP_OUTPUT_RAMDUMP
++#include "wm_debug.h"
++#endif
++
++/* Use in local range, so it is not added to the header file
++   Use wm_printf_direct because iterrupt is no work now
++*/
++extern int wm_printf_direct(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
++
++void trap_c(unsigned int *regs)
++{
++    int i;
++    unsigned int vec = 0;
++
++    asm volatile("mfcr    %0, psr \n"
++                 "lsri    %0, 16 \n"
++                 "sextb   %0 \n"
++                 : "=r"(vec)
++                 :);
++
++    wm_printf_direct("\r\n");
++    wm_printf_direct("CPU Exception : %u", vec);
++    wm_printf_direct("\r\n");
++
++#ifdef CONFIG_XT804_TRAP_PRINT_STR
++    wm_printf_direct("Exception name: ");
++    switch (vec) {
++        case 1:
++        {
++            wm_printf_direct("Unaligned access");
++            break;
++        }
++        case 2:
++        {
++            wm_printf_direct("Access error");
++            break;
++        }
++        case 3:
++        {
++            wm_printf_direct("Divide by zero");
++            break;
++        }
++        case 4:
++        {
++            wm_printf_direct("Illegal instruction");
++            break;
++        }
++        case 5:
++        {
++            wm_printf_direct("Privilege violation");
++            break;
++        }
++        case 6:
++        {
++            wm_printf_direct("tracking");
++            break;
++        }
++        case 7:
++        {
++            wm_printf_direct("Break point");
++            break;
++        }
++        case 8:
++        {
++            wm_printf_direct("Unrecoverable error");
++            break;
++        }
++        case 9:
++        {
++            wm_printf_direct("Idly");
++            break;
++        }
++        case 16:
++        case 17:
++        case 18:
++        case 19:
++        {
++            wm_printf_direct("Trap instruction");
++            break;
++        }
++        case 22:
++        {
++            wm_printf_direct("TSPEND");
++            break;
++        }
++        case 30:
++        {
++            wm_printf_direct("Floating-point arithmetic");
++            break;
++        }
++        default:
++        {
++            wm_printf_direct("Other");
++            break;
++        }
++    }
++    wm_printf_direct("\r\n");
++#endif
++
++    wm_printf_direct("\r\n");
++
++    for (i = 0; i < 16; i++) {
++        wm_printf_direct("r%-2d: 0x%08x\t", i, regs[i]);
++
++        if ((i % 4) == 3) {
++            wm_printf_direct("\r\n");
++        }
++    }
++
++    wm_printf_direct("\r\n");
++    wm_printf_direct("psr: 0x%08x\r\n", regs[16]);
++    wm_printf_direct("pc : 0x%08x\r\n", regs[17]);
++
++    wm_printf_direct("\r\n");
++    wm_printf_direct("Show pc info by run: %saddr2line -p -f -e ./build/%s.elf -a 0x%08x 0x%08x\r\n", CONFIG_TOOLCHAIN_PREFIX,
++           CONFIG_PROJECT_NAME, regs[17], regs[15]);
++
++    /* 2026-12-09 ota 线程排查：崩溃时 dump 上下文切换汇编的逐步 flag +
++     * 切换指针（bt_f_restore: 1=sp已加载 2=epc/epsr 3=r4-11 4=r15-31 5=fr
++     * 6=ipop前；bt_f_save: 1=进入 2=fr已存 3=r15-31已存 4=sp已写回） */
++    {
++        extern void bt_dump_flags(void);
++        extern volatile unsigned int rt_interrupt_from_thread, rt_interrupt_to_thread;
++        extern volatile unsigned int rt_thread_switch_interrupt_flag;
++        extern volatile unsigned int bt_f_tspend, bt_f_switch;
++        bt_dump_flags();
++        wm_printf_direct("\r\n[trap] from=0x%08x to=0x%08x swflag=%u tspend=%u switch=%u\r\n",
++                         rt_interrupt_from_thread, rt_interrupt_to_thread,
++                         rt_thread_switch_interrupt_flag, bt_f_tspend, bt_f_switch);
++    }
++
++#ifdef CONFIG_XT804_TRAP_OUTPUT_RAMDUMP
++    wm_output_ramdump(regs, 72); ////4 * 18
++#endif
++
++    while (1)
++        ;
++}
++
+diff --git a/examples/hello_world/main/src/main.c b/examples/hello_world/main/src/main.c
+index 51ccc65..5c449f3 100644
+--- a/examples/hello_world/main/src/main.c
++++ b/examples/hello_world/main/src/main.c
+@@ -15,6 +15,16 @@ static void test_task(void *parameters)
+     vTaskDelete(NULL);
+ }
+ 
++/* SDK startup/异常遗留符号空实现（同 v25-rMAC main.c） */
++void bt_mark(char c) { (void)c; }
++void bt_hex(unsigned int v) { (void)v; }
++volatile unsigned int rt_interrupt_from_thread = 0;
++volatile unsigned int rt_interrupt_to_thread = 0;
++volatile unsigned int rt_thread_switch_interrupt_flag = 0;
++volatile unsigned int bt_f_tspend = 0;
++volatile unsigned int bt_f_switch = 0;
++void bt_dump_flags(void) { }
++
+ int main(void)
+ {
+     xTaskCreate(test_task, "test", 512, NULL, 5, NULL);
+diff --git a/examples/network/mqtt/ws/prj.config b/examples/network/mqtt/ws/prj.config
+index d90c30a..d9beb24 100644
+--- a/examples/network/mqtt/ws/prj.config
++++ b/examples/network/mqtt/ws/prj.config
+@@ -5,3 +5,10 @@ CONFIG_COMPONENT_NET_MANAGER_ENABLED=y
+ CONFIG_COMPONENT_NM_WIFI_STA_ENABLED=y
+ CONFIG_COMPONENT_NM_WIFI_SOFTAP_ENABLED=n
+ # end of Net manager
++
++#
++# daemon 首跑配置（大肥鱼加）
++#
++CONFIG_EXAMPLE_WIFI_SSID="your-ssid"
++CONFIG_EXAMPLE_WIFI_PASSWORD="your-password"
++CONFIG_BROKER_URL="mqtt://192.168.x.x:1883"
+diff --git a/tools/cmake/project.cmake b/tools/cmake/project.cmake
+index d942265..e5cbfd5 100644
+--- a/tools/cmake/project.cmake
++++ b/tools/cmake/project.cmake
+@@ -86,6 +86,13 @@ macro(project name)
+ 
+     include("${SDK_PATH}/tools/cmake/target.cmake")
+ 
++    # LINK_FLAGS（compile.w80x.cmake 设的 -mcpu/-nostartfiles/-mhard-float/
++    # --gc-sections 等）经 target_link_libraries 显式传给 elf target。
++    # 不能依赖链接模板里的 <CMAKE_C_LINK_FLAGS> 占位符：cmake 4.x 生成
++    # ninja 时会把它丢掉（2026-12-09 实测 4.2.3 生成的链接命令无
++    # -mhard-float → soft-float libgcc 的 DF 成员拉入 → FPU ABI 冲突）。
++    target_link_libraries(${project_elf} ${LINK_FLAGS})
++
+     # add map file
+     if(HIGH_VERSION_GCC)
+         target_link_libraries(${project_elf} "-Wl,-Map,\"${project_mapfile}\"")
